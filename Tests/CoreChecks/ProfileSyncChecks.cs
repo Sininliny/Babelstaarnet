@@ -86,6 +86,18 @@ internal static class ProfileSyncChecks
         var gone = flick.Finish(wordCount: 12, expectedUnknown: 9, leftByScroll: false);
         Check(gone.ForwardShare < 0.1 && gone.ExitSpeed > 30 && gone.HoveredWords == 0, "A fast vertical exit looks nothing like reading.");
 
+        // Raw traces stay local and expire.
+        string traces = Path.Combine(directory, "profile-sync", "local-a", "traces");
+        var store = new RawTraceStore(traces, TimeSpan.FromDays(14), t0);
+        var recorder = new PointerSessionRecorder(20);
+        recorder.Move(1, 2, t0); recorder.Move(3, 4, t0.AddMilliseconds(40));
+        store.Write("abc", recorder.Samples, t0.AddDays(-20));
+        store.Write("abc", recorder.Samples, t0);
+        Check(Directory.GetFiles(traces).Length == 2, "Raw traces are written locally.");
+        store.Prune(t0);
+        Check(Directory.GetFiles(traces).Single().EndsWith("trace-2026-12-12.txt"), "Expired raw traces are deleted.");
+        Check(!Directory.EnumerateFiles(shared, "trace-*", SearchOption.AllDirectories).Any(), "Raw traces never enter the synced folder.");
+
         Check(ContextHash.Of("Jeg  har en Bil.") == ContextHash.Of("jeg har en bil."), "Sentence fingerprints ignore case and spacing.");
         Check(!ContextHash.Of("Jeg har en bil.").Contains("bil"), "Sentence fingerprints do not contain the text.");
         return checks;

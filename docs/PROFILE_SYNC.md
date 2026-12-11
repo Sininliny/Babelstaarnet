@@ -38,7 +38,8 @@ devices/{device}/model.json           that device's latest model snapshot
 
 ## Privacy
 
-Raw pointer samples never leave memory. A sentence session is stored as a few
+Raw pointer samples stay on the device that recorded them: in local app data,
+outside the synced folder, deleted after 14 days (`RawTraceStore`). A sentence session is stored as a few
 numbers (dwell time, forward share, regressions, speed, hover counts), and
 sentences only as a short one-way fingerprint. Putting the folder in a cloud
 sync service uploads these summaries to that service, which the reader
