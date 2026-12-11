@@ -58,6 +58,7 @@ internal static class Program
             checks += ParityChecks.Run(temporary);
             checks += ReadingParityChecks.Run(temporary);
             checks += await SharedPolicyChecks.RunAsync(temporary);
+            checks += ProfileSyncChecks.Run(temporary);
             checks += NativeExperienceChecks.Run(temporary);
             checks += WindowLifecycleChecks.Run(temporary);
             await HoverSessionChecks();
