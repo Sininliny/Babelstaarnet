@@ -27,7 +27,11 @@ internal sealed class App : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
-        var lifetime = (IClassicDesktopStyleApplicationLifetime)ApplicationLifetime!;
+        if (ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime lifetime)
+        {
+            base.OnFrameworkInitializationCompleted();
+            return; // designer / previewer: no desktop lifetime, nothing to show
+        }
         NativeOverlay.MacAccessoryApp();
         model.SettingsRequested = ShowSettings;
         model.QuitRequested = () => lifetime.Shutdown();
@@ -47,6 +51,8 @@ internal sealed class App : Application
         overlay = new OverlayWindow(new NativeOverlay());
         if (args.Contains("--perf")) Dispatcher.UIThread.Post(() => _ = RunPerfAsync(lifetime), DispatcherPriority.Background);
         else overlay.ShowDemo();
+        if (args.Contains("--settings")) ShowSettings(null); // open the settings window at startup (smoke tests / screenshots)
+        if (args.Contains("--panel")) TogglePanel();          // open the shared tray panel at startup
         base.OnFrameworkInitializationCompleted();
     }
 
@@ -82,8 +88,11 @@ internal sealed class App : Application
 
     private void ShowSettings(string? page)
     {
-        settings ??= new SettingsWindow(model);
-        settings.Closed += (_, _) => settings = null;
+        if (settings is null)
+        {
+            settings = new SettingsWindow(model);
+            settings.Closed += (_, _) => settings = null; // subscribe once per window, not on every open
+        }
         if (page is not null) settings.Select(page);
         settings.Show(); settings.Activate();
     }
