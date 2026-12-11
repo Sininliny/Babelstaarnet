@@ -45,6 +45,8 @@ public sealed record LearningEvent
     [JsonPropertyName("ok")] public bool? Success { get; init; }
     /// Aggregated pointer features for a sentence session.
     [JsonPropertyName("f")] public SentenceFeatures? Features { get; init; }
+    /// Session only: word keys the reader moved past without hovering.
+    [JsonPropertyName("skip")] public string[]? Skipped { get; init; }
 
     [JsonIgnore] public EventId Id => new(Device, Sequence);
 }

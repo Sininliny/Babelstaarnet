@@ -18,6 +18,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Repository contracts failed.' }
 # A single build node also works in restricted Windows environments where
 # MSBuild's worker-node IPC is unavailable. Keep compile failures separate
 # from runtime failures in both local output and CI logs.
+dotnet run --project (Join-Path $projectDirectory 'Tests\CoreChecks\CoreChecks.csproj') --configuration $Configuration
+if ($LASTEXITCODE -ne 0) { throw 'Portable core checks failed.' }
 dotnet build $checksProject --configuration $Configuration -m:1 -nr:false
 if ($LASTEXITCODE -ne 0) { throw 'Windows check build failed.' }
 dotnet run --project $checksProject --configuration $Configuration --no-build --no-restore

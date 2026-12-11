@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Portable checks for Babelstaarnet.Core: no WPF, no native UI, so they
+       run on Linux CI and cloud machines as well as on Mac and Windows. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../Windows/Babelstaarnet.Core/Babelstaarnet.Core.csproj" />
+  </ItemGroup>
+</Project>
