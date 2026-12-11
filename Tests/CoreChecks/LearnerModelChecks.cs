@@ -5,6 +5,7 @@ using System;
 internal static class LearnerModelChecks
 {
     private static readonly DateTimeOffset T0 = new(2026, 12, 12, 9, 0, 0, TimeSpan.Zero);
+    private static long sequence;
 
     internal static SentenceFeatures Engaged(int unknown = 1) => new()
     { DwellSeconds = 8, WordCount = 12, ExpectedUnknown = unknown, HoveredWords = 1, ForwardShare = 0.9, MeanSpeed = 2, ExitSpeed = 3 };
@@ -12,11 +13,38 @@ internal static class LearnerModelChecks
     internal static SentenceFeatures GaveUp() => new()
     { DwellSeconds = 0.8, WordCount = 12, ExpectedUnknown = 8, HoveredWords = 0, ForwardShare = 0.1, MeanSpeed = 20, ExitSpeed = 40 };
 
-    private static LearningEvent Session(DateTimeOffset at, SentenceFeatures f, params string[] skipped) =>
-        new() { Device = "device-a1", Sequence = at.Ticks, At = at, Kind = LearningEventKind.SentenceSession, Features = f, Skipped = skipped };
+    private static LearningEvent Session(DateTimeOffset at, SentenceFeatures f, params string[] skipped) => Session("device-a1", at, f, skipped);
 
-    private static LearningEvent Word(DateTimeOffset at, LearningEventKind kind, string word, bool? ok = null) =>
-        new() { Device = "device-a1", Sequence = at.Ticks, At = at, Kind = kind, Word = word, Success = ok };
+    private static LearningEvent Session(string device, DateTimeOffset at, SentenceFeatures f, params string[] skipped) =>
+        new() { Device = device, Sequence = ++sequence, At = at, Kind = LearningEventKind.SentenceSession, Features = f, Skipped = skipped };
+
+    private static LearningEvent Word(DateTimeOffset at, LearningEventKind kind, string word, bool? ok = null, SentenceFeatures? f = null, string device = "device-a1") =>
+        new() { Device = device, Sequence = ++sequence, At = at, Kind = kind, Word = word, Success = ok, Features = f };
+
+    /// Teaches a model this reader's habits the way real reading does: a word
+    /// is looked up, and two hours later it comes up again, once in an engaged
+    /// sentence (looked up again when <paramref name="diligent"/>) and once in
+    /// a sentence the reader flicks past (never looked up).
+    private static void Habituate(LearnerModel model, int rounds, bool diligent)
+    {
+        for (int i = 0; i < rounds; i++)
+        {
+            var at = T0.AddDays(-60).AddHours(i * 5);
+            string w = "habit" + i;
+            model.Apply(Word(at, LearningEventKind.Hover, w));
+            model.Apply(Session(at.AddSeconds(5), Engaged()));
+            if (diligent)
+            {
+                model.Apply(Word(at.AddHours(2), LearningEventKind.Hover, w));
+                model.Apply(Session(at.AddHours(2).AddSeconds(5), Engaged()));
+            }
+            else model.Apply(Session(at.AddHours(2), Engaged(), w));
+            string v = "flick" + i;
+            model.Apply(Word(at.AddHours(3), LearningEventKind.Hover, v));
+            model.Apply(Session(at.AddHours(3).AddSeconds(5), Engaged()));
+            model.Apply(Session(at.AddHours(5), GaveUp(), v));
+        }
+    }
 
     internal static int Run()
     {
@@ -28,53 +56,74 @@ internal static class LearnerModelChecks
         Check(model.Help("hus", T0) == WordHelp.English, "An unseen word gets English.");
 
         var behaviour = model.Behaviour;
-        Check(behaviour.Predict(behaviour.Features(Engaged())) > 0.6, "An engaged, easy sentence makes a skip trustworthy.");
-        Check(behaviour.Predict(behaviour.Features(GaveUp())) < 0.3, "A hard sentence left in a flick is not.");
+        Check(behaviour.Predict(behaviour.Features(Engaged())) > 0.6, "The prior expects an engaged reader to look up what they do not know.");
+        Check(behaviour.Predict(behaviour.Features(GaveUp())) < 0.2, "The prior does not expect lookups in a hard sentence left in a flick.");
+        Check(model.Trust(Engaged()) <= SkipReliabilityModel.CautiousTrust + 0.01, "Before it knows the reader, the model trusts skips only cautiously.");
 
         // Skips alone never make a word Danish, however many there are.
         for (int day = 0; day < 30; day++) model.Apply(Session(T0.AddDays(day), Engaged(), "hus"));
         Check(model.Words["hus"].HalfLifeDays <= WordMemory.PassiveCapDays, "Skips are capped below known.");
         Check(model.Help("hus", T0.AddDays(29.2)) == WordHelp.Probe, "A word skipped while engaged becomes a probe candidate.");
 
-        // Giving up teaches the word layer nothing.
-        model.Apply(Session(T0, GaveUp(), "bil"));
-        Check(model.Help("bil", T0.AddMinutes(1)) == WordHelp.English, "A skip while giving up earns no credit.");
+        // Once it knows a diligent reader, engaged skips are trusted and
+        // flicks are not.
+        var careful = new LearnerModel();
+        Habituate(careful, 150, diligent: true);
+        Check(careful.Trust(Engaged()) > 0.6, "A diligent reader's engaged skips are trusted.");
+        Check(careful.Trust(GaveUp()) < 0.15, "The same reader's flicks past hard sentences are not.");
+        careful.Apply(Session(T0, GaveUp(), "bil"));
+        Check(careful.Help("bil", T0.AddMinutes(1)) == WordHelp.English, "A skip while giving up earns no credit.");
 
-        // A passed probe confirms; a failed one sends the word back.
-        model.Apply(Word(T0.AddDays(30), LearningEventKind.ProbeOutcome, "hus", true));
-        Check(model.Help("hus", T0.AddDays(30.1)) == WordHelp.Danish, "A passed probe returns the word to Danish.");
-        model.Apply(Word(T0.AddDays(31), LearningEventKind.ProbeOutcome, "hus", false));
-        Check(model.Help("hus", T0.AddDays(31.5)) == WordHelp.English, "A failed probe restores English and is not probed again at once.");
+        // A reader who lets words they needed go by is trusted less, even when
+        // the pointer looks engaged.
+        var lazy = new LearnerModel();
+        Habituate(lazy, 150, diligent: false);
+        Check(lazy.Trust(Engaged()) < careful.Trust(Engaged()) - 0.3, "The behaviour layer learns this reader's skips do not mean understanding.");
+        Check(lazy.Behaviour.Examples == 300 && careful.Behaviour.Examples == 300, "Each recently needed word met again is one example.");
+
+        // A passed probe from a trusted session confirms; a failed one sends
+        // the word back and is not probed again at once.
+        careful.Apply(Session(T0.AddDays(1), Engaged(), "hus"));
+        careful.Apply(Session(T0.AddDays(1.6), Engaged(), "hus"));
+        careful.Apply(Word(T0.AddDays(2), LearningEventKind.ProbeOutcome, "hus", true, Engaged()));
+        Check(careful.Help("hus", T0.AddDays(2.1)) == WordHelp.Danish, "A probe passed by a diligent, engaged reader returns the word to Danish.");
+        careful.Apply(Word(T0.AddDays(3), LearningEventKind.ProbeOutcome, "hus", false, Engaged()));
+        Check(careful.Help("hus", T0.AddDays(3.5)) == WordHelp.English, "A failed probe restores English and is not probed again at once.");
+
+        // A pass from a reader who seldom looks words up is weak evidence: it
+        // takes passes on several days, and passes close together count once.
+        var weak = new WordMemory();
+        weak.Probed(true, T0, trust: 0.2);
+        weak.Probed(true, T0.AddHours(2), trust: 0.2);
+        Check(!weak.Confirmed && weak.ProbeEvidence < 0.25, "Low-trust passes on one day count once and do not confirm.");
+        for (int day = 1; day < 6; day++) weak.Probed(true, T0.AddDays(day), trust: 0.2);
+        Check(weak.Confirmed, "Enough low-trust passes on separate days confirm the word.");
+        weak.Hovered(T0.AddDays(6));
+        weak.Hovered(T0.AddDays(6.5));
+        Check(!weak.Confirmed && weak.ProbeEvidence == 0, "Lookups soon after start the evidence again.");
 
         // Repeated rereading of the same page earns at most one credit per 12 h.
         var memory = new WordMemory();
         Check(memory.Skipped(0.9, T0) && !memory.Skipped(0.9, T0.AddHours(1)), "Skips are spaced.");
+        var confirmed = WordMemory.Known(T0);
+        Check(!confirmed.Skipped(0.3, T0.AddDays(1)) && confirmed.Skipped(0.6, T0.AddDays(2)), "Only well-trusted skips keep a confirmed word fresh.");
 
-        // Labels: lazy skips that later turn out unknown pull the behaviour
-        // layer down for sentences like those.
-        var lazy = new LearnerModel();
-        var lazyFeatures = Engaged(unknown: 4) with { HoveredWords = 0, DwellSeconds = 3 };
-        double before = lazy.Behaviour.Predict(lazy.Behaviour.Features(lazyFeatures));
-        for (int i = 0; i < 200; i++)
-        {
-            var at = T0.AddHours(i * 13);
-            string w = "ord" + i;
-            lazy.Apply(Session(at, lazyFeatures, w));
-            lazy.Apply(Word(at.AddHours(1), LearningEventKind.ProbeOutcome, w, false));
-        }
-        double after = lazy.Behaviour.Predict(lazy.Behaviour.Features(lazyFeatures));
-        Check(after < before - 0.15 && lazy.Behaviour.Examples == 200, "The behaviour layer learns that this reader's skips were not understanding.");
+        // Lookups belong to the sentence on the device where they happened.
+        var twoDevices = new LearnerModel();
+        twoDevices.Apply(Word(T0, LearningEventKind.Hover, "kat", device: "device-a1"));
+        twoDevices.Apply(Session("device-a1", T0.AddSeconds(5), Engaged()));
+        twoDevices.Apply(Word(T0.AddHours(2), LearningEventKind.Hover, "kat", device: "device-a1"));
+        twoDevices.Apply(Session("device-b2", T0.AddHours(2).AddSeconds(1), Engaged()));
+        Check(twoDevices.Behaviour.Examples == 0, "Another device's sentence does not claim this device's lookups.");
+        twoDevices.Apply(Session("device-a1", T0.AddHours(2).AddSeconds(5), Engaged()));
+        Check(twoDevices.Behaviour.Examples == 1 && twoDevices.Behaviour.ExamplesLookedUp == 1, "The lookup is counted with its own device's sentence.");
 
         // Replays agree: the same events give the same model.
         var again = new LearnerModel();
-        for (int i = 0; i < 200; i++)
-        {
-            var at = T0.AddHours(i * 13);
-            string w = "ord" + i;
-            again.Apply(Session(at, lazyFeatures, w));
-            again.Apply(Word(at.AddHours(1), LearningEventKind.ProbeOutcome, w, false));
-        }
-        Check(again.Behaviour.Weights()["bias"] == lazy.Behaviour.Weights()["bias"], "Replaying the same events gives identical weights.");
+        var once = new LearnerModel();
+        Habituate(again, 50, diligent: false);
+        Habituate(once, 50, diligent: false);
+        Check(again.Behaviour.Weights()["bias"] == once.Behaviour.Weights()["bias"], "Replaying the same events gives identical weights.");
         return checks;
     }
 }

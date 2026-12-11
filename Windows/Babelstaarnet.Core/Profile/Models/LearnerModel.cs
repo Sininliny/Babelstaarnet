@@ -2,18 +2,26 @@ namespace Babelstaarnet.Core.Profile.Models;
 
 /// The two-layer learner model, rebuilt from events:
 /// the behaviour layer (<see cref="SkipReliabilityModel"/>) says how far each
-/// skip can be trusted, and the word layer (<see cref="WordMemory"/>) turns
-/// weighted evidence into how much help each word gets.
+/// skip or passed probe can be trusted, and the word layer
+/// (<see cref="WordMemory"/>) turns weighted evidence into how much help each
+/// word gets.
 public sealed class LearnerModel : ILearningProjection
 {
-    /// How long a skip waits for later strong evidence to label it.
-    private static readonly TimeSpan LabelWindow = TimeSpan.FromDays(14);
-    /// A lookup soon after a skip says the skip did not mean understanding;
-    /// later than this it may simply be forgetting.
-    private static readonly TimeSpan HoverLabelWindow = TimeSpan.FromDays(3);
+    /// A word looked up is watched for its next meeting in this window: does
+    /// the reader look it up again? Closer than the minimum it is the same
+    /// reading; later than the maximum the word may really have been learnt.
+    private static readonly TimeSpan RelookupMinimum = TimeSpan.FromHours(1);
+    private static readonly TimeSpan RelookupMaximum = TimeSpan.FromDays(7);
+    /// Trust assumed for a probe outcome recorded without its features.
+    private const double DefaultProbeTrust = 0.5;
+    /// Below this a passed probe is worth so little that it is not shown.
+    public const double MinimumProbeTrust = 0.15;
 
     private readonly Dictionary<string, WordMemory> words = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, (double[] Features, DateTimeOffset At)> pendingSkips = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTimeOffset> lastLookup = new(StringComparer.Ordinal);
+    /// Words looked up on each device since that device's last sentence
+    /// session: the lookups that belong to the sentence about to be closed.
+    private readonly Dictionary<string, HashSet<string>> openLookups = new(StringComparer.Ordinal);
     private readonly Func<string, bool> structural;
 
     public SkipReliabilityModel Behaviour { get; } = new();
@@ -25,17 +33,19 @@ public sealed class LearnerModel : ILearningProjection
 
     public void Reset()
     {
-        words.Clear(); pendingSkips.Clear(); Behaviour.Reset();
+        words.Clear(); lastLookup.Clear(); openLookups.Clear(); Behaviour.Reset();
     }
 
     public WordHelp Help(string word, DateTimeOffset now) =>
         structural(word) && !words.ContainsKey(word) ? WordHelp.Danish
         : words.TryGetValue(word, out var memory) ? memory.Help(now) : WordHelp.English;
 
-    /// Whether a sentence session with these features is one where a quiet
-    /// probe would be informative: the reader is engaged, not giving up.
-    public bool ProbeWorthy(SentenceFeatures features) =>
-        Behaviour.Predict(Behaviour.Features(features)) >= 0.6;
+    /// How much a skip or a passed probe in a session like this is worth.
+    public double Trust(SentenceFeatures features) => Behaviour.Trust(Behaviour.Features(features));
+
+    /// Whether a quiet probe in this session would tell us anything: the
+    /// reader would plausibly look the word up if they did not know it.
+    public bool ProbeWorthy(SentenceFeatures features) => Trust(features) >= MinimumProbeTrust;
 
     public void Apply(LearningEvent e)
     {
@@ -43,46 +53,49 @@ public sealed class LearnerModel : ILearningProjection
         switch (e.Kind)
         {
             case LearningEventKind.Hover when w is not null:
-                Label(w, understood: false, e.At, HoverLabelWindow);
+                if (!openLookups.TryGetValue(e.Device, out var open)) openLookups[e.Device] = open = new(StringComparer.Ordinal);
+                open.Add(w);
                 Memory(w, e.At).Hovered(e.At);
                 break;
             case LearningEventKind.Known when w is not null:
-                Label(w, understood: true, e.At, LabelWindow);
                 Memory(w, e.At).MarkedKnown(e.At);
                 break;
             case LearningEventKind.Unknown when w is not null:
-                Label(w, understood: false, e.At, LabelWindow);
                 Memory(w, e.At).MarkedUnknown(e.At);
                 break;
             case LearningEventKind.Review when w is not null && e.Success is { } remembered:
-                Label(w, remembered, e.At, LabelWindow);
                 Memory(w, e.At).Reviewed(remembered, e.At);
                 break;
             case LearningEventKind.ProbeOutcome when w is not null && e.Success is { } passed:
-                Label(w, passed, e.At, LabelWindow);
-                Memory(w, e.At).Probed(passed, e.At);
+                double trust = e.Features is { } pf ? Trust(pf) : DefaultProbeTrust;
+                Memory(w, e.At).Probed(passed, e.At, trust);
                 break;
             case LearningEventKind.SentenceSession when e.Features is { } f:
                 var x = Behaviour.Features(f);
-                double reliability = Behaviour.Predict(x);
+                double reliability = Behaviour.Trust(x);
+                openLookups.Remove(e.Device, out var looked);
+                looked ??= [];
+
+                // Labels: recently needed words met again in this sentence.
+                foreach (var word in looked)
+                    if (Watched(word, e.At)) Behaviour.Train(x, lookedUp: true);
+                foreach (var word in e.Skipped ?? [])
+                    if (Watched(word, e.At)) { Behaviour.Train(x, lookedUp: false); lastLookup.Remove(word); }
+                foreach (var word in looked) lastLookup[word] = e.At;
+
                 foreach (var skipped in e.Skipped ?? [])
                 {
                     if (skipped.Length == 0 || structural(skipped) && !words.ContainsKey(skipped)) continue;
                     var memory = Memory(skipped, e.At);
-                    if (memory.Confirmed && memory.Help(e.At) == WordHelp.Danish) continue; // nothing to learn
                     memory.Skipped(reliability, e.At);
-                    pendingSkips[skipped] = (x, e.At);
                 }
                 Behaviour.Observe(f);
                 break;
         }
     }
 
-    private void Label(string word, bool understood, DateTimeOffset at, TimeSpan window)
-    {
-        if (!pendingSkips.Remove(word, out var skip)) return;
-        if (at - skip.At <= window) Behaviour.Train(skip.Features, understood);
-    }
+    private bool Watched(string word, DateTimeOffset at) =>
+        lastLookup.TryGetValue(word, out var last) && at - last >= RelookupMinimum && at - last <= RelookupMaximum;
 
     private WordMemory Memory(string word, DateTimeOffset at)
     {

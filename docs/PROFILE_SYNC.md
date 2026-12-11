@@ -43,3 +43,34 @@ numbers (dwell time, forward share, regressions, speed, hover counts), and
 sentences only as a short one-way fingerprint. Putting the folder in a cloud
 sync service uploads these summaries to that service, which the reader
 chooses by picking the folder; reading itself still sends nothing anywhere.
+
+## Learner model
+
+`Profile/Models/LearnerModel` is rebuilt from the events above and has two
+layers.
+
+- **Behaviour layer** (`SkipReliabilityModel`): for a sentence session, the
+  chance that this reader would have hovered a word there had it been unknown.
+  Its labels are words the reader looked up between an hour and a week
+  earlier, which are almost certainly still unknown: when one comes up again,
+  was it looked up again? That label is unbiased in both directions, so the
+  layer learns both how this reader's pointer looks when giving up and how
+  diligent the reader is overall. Lookup counts in the sentence itself are not
+  features, because they would leak the label. Until it has 40 or so examples
+  its output is blended with a cautious 0.3.
+- **Word layer** (`WordMemory`): a half-life per word. A lookup shortens it;
+  a skip lengthens it in proportion to the behaviour layer's trust, but skips
+  alone stop at a probe candidate. A word goes back to Danish only through
+  Knew, a remembered review, or quiet probes: each passed probe adds
+  `-ln(1 - trust)` of evidence, and a word is confirmed once that reaches what
+  one pass by a careful, engaged reader gives. A reader who rarely looks words
+  up therefore needs passes on several separate days. A failed probe or a
+  lookup resets the evidence.
+
+`dotnet run --project Tests/CoreChecks -- --simulate` replays a month by three
+synthetic readers (careful, lazy, gives up on hard sentences); `SIM_SEEDS=30`
+runs more seeds and `SIM_TRACE=Lazy:10` prints one run day by day. The
+tuning targets (at least 90% of Danish words really known on every day, a
+careful reader gets 20 words back within a week, giving up earns no trust)
+are checked in `Tests/CoreChecks/SimulationChecks.cs`. These readers are
+caricatures; the recording mode supplies real behaviour.
