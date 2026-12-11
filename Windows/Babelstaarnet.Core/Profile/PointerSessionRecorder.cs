@@ -20,6 +20,9 @@ public sealed class PointerSessionRecorder
         this.rightToLeft = rightToLeft;
     }
 
+    /// The raw samples so far, for <see cref="RawTraceStore"/>; read before <see cref="Finish"/>.
+    public IReadOnlyList<Sample> Samples => samples;
+
     public DateTimeOffset? StartedAt => samples.Count > 0 ? samples[0].At : null;
 
     public void Move(double x, double y, DateTimeOffset at)
