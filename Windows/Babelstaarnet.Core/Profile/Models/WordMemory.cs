@@ -30,10 +30,24 @@ public sealed class WordMemory
     /// because nothing else would notice a word quietly forgotten by a reader
     /// who seldom looks words up.
     public const double MinimumRefreshTrust = 0.4;
-    /// Evidence a word needs from passed probes before it is confirmed: what
-    /// one probe passed by a careful, engaged reader gives (trust 0.7). A
-    /// reader who rarely looks words up needs several passes on separate days.
-    public static readonly double ConfirmEvidence = -Math.Log(1 - 0.7);
+    /// Evidence a word needs from passed probes before it is confirmed when
+    /// nothing is known about how common it is: what one probe passed by a
+    /// careful, engaged reader gives (trust 0.7). A reader who rarely looks
+    /// words up needs several passes on separate days.
+    public static readonly double ConfirmEvidence = -Math.Log(1 - 0.8);
+    /// Confidence a word must reach, prior and probes together, to go back to
+    /// Danish.
+    public const double ConfirmConfidence = 0.9;
+    /// However likely the prior makes a word, a confirmation needs at least
+    /// one real pass; however unlikely, it is reachable in a few good ones.
+    public const double MinimumConfirmEvidence = 0.5, MaximumConfirmEvidence = 2.2;
+
+    /// Evidence needed when the prior chance the reader knows the word is
+    /// <paramref name="prior"/>: enough to lift it to <see cref="ConfirmConfidence"/>.
+    public static double RequiredEvidence(double? prior) => prior is not { } p ? ConfirmEvidence
+        : Math.Clamp(Logit(ConfirmConfidence) - Logit(Math.Clamp(p, 0.001, 0.999)), MinimumConfirmEvidence, MaximumConfirmEvidence);
+
+    private static double Logit(double p) => Math.Log(p / (1 - p));
     private static readonly TimeSpan SkipSpacing = TimeSpan.FromHours(12);
     /// Passed probes closer together than this count once: the same reader in
     /// the same mood is not independent evidence.
@@ -52,6 +66,11 @@ public sealed class WordMemory
     public DateTimeOffset? LastProbePass { get; private set; }
 
     public static WordMemory Known(DateTimeOffset at) => new() { HalfLifeDays = 365, LastEvidence = at, Confirmed = true };
+
+    /// A word met for the first time that the reader very probably knows,
+    /// going by how common it is and how far they read: a probe candidate
+    /// straight away, but still not Danish until a probe or Knew confirms it.
+    public static WordMemory Likely(DateTimeOffset at) => new() { HalfLifeDays = PassiveCapDays, LastEvidence = at };
 
     public double Recall(DateTimeOffset now)
     {
@@ -96,14 +115,16 @@ public sealed class WordMemory
     /// <paramref name="trust"/> is the chance the reader would have hovered it
     /// had they not known it (see <see cref="SkipReliabilityModel.Trust"/>).
     /// A failure always counts in full; a pass counts in proportion to trust.
-    public void Probed(bool passed, DateTimeOffset at, double trust = 0.7)
+    /// <paramref name="required"/> is the evidence this word needs, from
+    /// <see cref="RequiredEvidence"/>.
+    public void Probed(bool passed, DateTimeOffset at, double trust = 0.7, double? required = null)
     {
         if (passed)
         {
             if (LastProbePass is { } previous && at - previous < ProbeSpacing) return;
             LastProbePass = at;
             ProbeEvidence += -Math.Log(1 - Math.Clamp(trust, 0, 0.95));
-            if (ProbeEvidence >= ConfirmEvidence - 1e-9)
+            if (ProbeEvidence >= (required ?? ConfirmEvidence) - 1e-9)
             {
                 HalfLifeDays = Math.Max(HalfLifeDays * 2, 3);
                 Confirmed = true;

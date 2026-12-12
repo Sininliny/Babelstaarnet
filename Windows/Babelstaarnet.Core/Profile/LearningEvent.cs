@@ -47,6 +47,9 @@ public sealed record LearningEvent
     [JsonPropertyName("f")] public SentenceFeatures? Features { get; init; }
     /// Session only: word keys the reader moved past without hovering.
     [JsonPropertyName("skip")] public string[]? Skipped { get; init; }
+    /// Probe only: the word was picked at random for evaluation rather than
+    /// because the model thought it was known (see LearnerModel.ChooseProbe).
+    [JsonPropertyName("x")] public bool? Explore { get; init; }
 
     [JsonIgnore] public EventId Id => new(Device, Sequence);
 }
