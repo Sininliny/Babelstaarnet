@@ -44,6 +44,28 @@ dotnet build Prototypes/UiFramework/Babelstaarnet.Ui.Maui -f net10.0-windows10.0
 
 基线：现有 WPF 应用和 Swift 应用应该用同样的场景各测一次，迁移后的结果不能比基线差。
 
+## Linux 冒烟测试结果（2026-12-11，云端 Xvfb）
+
+.NET SDK 10.0.405 / 运行时 10.0.16，Release 构建，Xvfb 软件渲染、无合成器。只能证明能编译、能启动、三个窗口都能画出来；
+**数字不能代表 Mac / Windows 真机**，只作为以后回归的参照。
+
+| 指标 | 值 |
+|---|---|
+| startup_ms | 1261 |
+| working_set_mb / private_mb | 182 / 223 |
+| overlay_p50_ms / p95_ms | 16.0 / 16.7（≈ 一帧，60 Hz 量化） |
+| idle_cpu_percent | 0.02 |
+
+- 气泡、托盘共享面板（`--panel`）、设置窗口（`--settings`，10 个分页）都正常显示，运行中无异常。
+- Xvfb 没有合成器，所以气泡背景显示为白色矩形而不是透明；这是测试环境的限制，不是原型的问题。
+- 编译修复：补上 `Avalonia.Fonts.Inter` 包（`WithInterFont()` 需要它）；`ApplicationLifetime` 改为模式匹配；设置窗口的 `Closed` 只订阅一次。
+- 在 Linux 上直接运行生成的可执行文件需要 `DOTNET_ROOT` 指向 SDK 目录（用 dotnet-install.sh 装在用户目录时）。
+
+```sh
+xvfb-run -a -s "-screen 0 1920x1080x24" \
+  Prototypes/UiFramework/Babelstaarnet.Ui.Avalonia/bin/Release/net10.0/BabelUiAvalonia --perf
+```
+
 ## 已知风险（写代码时发现的）
 
 - **MAUI / Mac**：Mac Catalyst 是 UIKit，没有菜单栏图标和 NSWindow 的公开 API。原型通过 Objective-C 运行时
