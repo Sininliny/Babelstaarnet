@@ -74,6 +74,7 @@ See [the language-pack decision](ADR-002-LANGUAGE-PACKS.md) for language IDs, se
 | --- | --- | --- |
 | Repository contracts | `python Scripts/check-repository.py` | `python3 Scripts/check-repository.py` |
 | Build | `dotnet build Babelstaarnet.slnx` | `make build` |
+| Portable core checks | `dotnet run --project Tests/CoreChecks` | `./Scripts/test-core.sh` (also Linux) |
 | Native checks | `./Scripts/test-windows.ps1` | `make test` |
 | App | `./Scripts/build-windows.ps1` | `make app` |
 | Package | `./Scripts/package-windows.ps1` | `make release` |

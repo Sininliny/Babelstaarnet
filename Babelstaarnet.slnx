@@ -4,6 +4,7 @@
     <Project Path="Windows/Babelstaarnet.Windows/Babelstaarnet.Windows.csproj" />
   </Folder>
   <Folder Name="/Tests/">
+    <Project Path="Tests/CoreChecks/CoreChecks.csproj" />
     <Project Path="Tests/WindowsChecks/WindowsChecks.csproj" />
   </Folder>
 </Solution>
