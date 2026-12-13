@@ -1,0 +1,10 @@
+﻿{
+    "startup_to_first_visible_window_ms":  null,
+    "first_window":  null,
+    "working_set_mb_at_10s":  5.8,
+    "private_mb_at_10s":  1.1,
+    "idle_cpu_percent_30s":  0.4198,
+    "visible_windows_at_10s":  {
+
+                               }
+}

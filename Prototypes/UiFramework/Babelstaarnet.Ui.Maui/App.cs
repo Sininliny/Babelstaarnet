@@ -16,12 +16,14 @@ public sealed class App : Application
         Model.QuitRequested = () => Quit();
     }
 
-    protected override Window CreateWindow(Microsoft.Maui.ApplicationModel.IActivationState? state)
+    protected override Window CreateWindow(IActivationState? state)
     {
         // MAUI needs a first window. It becomes the bubble; settings opens on demand.
         var overlay = new OverlayPage();
         var window = new Window(overlay) { Title = "Babelstårnet bubble", Width = 280, Height = 150 };
         window.Created += (_, _) => TrayHost.Install(Model);
+        // --settings: open the settings window at startup (smoke tests / screenshots), same flag as the Avalonia prototype.
+        if (Environment.GetCommandLineArgs().Contains("--settings")) window.Created += (_, _) => Dispatcher.Dispatch(() => ShowSettings(null));
         window.Activated += (_, _) => { Perf.MarkFirstWindow(); overlay.MakeOverlay(window); };
         if (Environment.GetCommandLineArgs().Contains("--perf")) window.Activated += async (_, _) => await RunPerfAsync(overlay);
         return window;

@@ -1,0 +1,12 @@
+{
+  "framework": "avalonia",
+  "os": "Microsoft Windows NT 10.0.26300.0",
+  "runtime": "10.0.12",
+  "startup_ms": 6088.4987,
+  "working_set_mb": 134.20703125,
+  "private_mb": 78.40234375,
+  "overlay_samples": 200,
+  "overlay_p50_ms": 5.9567,
+  "overlay_p95_ms": 6.4115,
+  "idle_cpu_percent": 0.009763673306797126
+}

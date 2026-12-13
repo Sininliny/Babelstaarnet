@@ -1,0 +1,12 @@
+{
+  "framework": "maui",
+  "os": "Microsoft Windows NT 10.0.26300.0",
+  "runtime": "10.0.12",
+  "startup_ms": 4008.0797,
+  "working_set_mb": 165.5,
+  "private_mb": 74.6171875,
+  "overlay_samples": 200,
+  "overlay_p50_ms": 0.0051,
+  "overlay_p95_ms": 0.0177,
+  "idle_cpu_percent": 0.13343187605861334
+}

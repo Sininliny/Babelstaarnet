@@ -1,0 +1,8 @@
+﻿{
+    "startup_to_first_visible_window_ms":  1380.6769000000002,
+    "first_window":  "0x5809CC vis=True ex=0x00040100 [730,320 1100x900] class=\u0027HwndWrapper[Babelstaarnet;;ecc0a0dd-872e-48bd-aeef-7985b7585e6d]\u0027 title=\u0027Babelstårnet · Settings\u0027",
+    "working_set_mb_at_10s":  190,
+    "private_mb_at_10s":  98.6,
+    "idle_cpu_percent_30s":  0.0033,
+    "visible_windows_at_10s":  "0x5809CC vis=True ex=0x00040100 [730,320 1100x900] class=\u0027HwndWrapper[Babelstaarnet;;ecc0a0dd-872e-48bd-aeef-7985b7585e6d]\u0027 title=\u0027Babelstårnet · Settings\u0027"
+}

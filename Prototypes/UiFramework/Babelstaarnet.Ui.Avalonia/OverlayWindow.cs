@@ -22,7 +22,11 @@ internal sealed class OverlayWindow : Window
     {
         this.platform = platform;
         WindowDecorations = WindowDecorations.None;
-        TransparencyLevelHint = [WindowTransparencyLevel.AcrylicBlur, WindowTransparencyLevel.Transparent];
+        // Plain per-pixel transparency only: asking for AcrylicBlur first makes Windows 11 paint a blurred,
+        // tinted backdrop over the whole window rectangle, so the margin around the card shows as a dark box.
+        TransparencyLevelHint = [WindowTransparencyLevel.Transparent];
+        // The card colours are fixed (light), so keep its text light-theme even when the OS is dark.
+        RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Light;
         Background = Brushes.Transparent;
         Topmost = true; ShowActivated = false; ShowInTaskbar = false; CanResize = false;
         SizeToContent = SizeToContent.WidthAndHeight;
