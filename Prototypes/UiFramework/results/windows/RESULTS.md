@@ -22,9 +22,15 @@ Startup noise: the first launch of each new binary took 22–31 s, and the Avalo
 | | Avalonia | MAUI |
 |---|---|---|
 | Overlay ex-style | LAYERED, NOACTIVATE, TOPMOST, TOOLWINDOW; TRANSPARENT toggles every 5 s as designed (`functional-avalonia.txt`) | LAYERED, TRANSPARENT, NOACTIVATE, TOPMOST, TOOLWINDOW, all the time (no toggle in MAUI demo) |
-| Tray icon | Registered (Shell_NotifyIconGetRect, uID 1 on the Avalonia message window) | `TrayHost.Install` runs without error (checked with a temporary log). H.NotifyIcon registers by GUID, so the uID probe could not confirm it from outside. **Not confirmed visually** |
-| Settings window | `--settings` opens it, screenshot `avalonia-settings.png` | Added the same `--settings` flag, **but no settings window appeared within 12 s**. Not debugged yet |
-| Screenshots | `avalonia-overlay.png`, `avalonia-settings.png`, plus `*-before-fix.png` | `maui-overlay.png` |
+| Tray icon | Registered (Shell_NotifyIconGetRect, uID 1 on the Avalonia message window) | `TrayHost.Install` runs without error (checked with a temporary log) and the H.NotifyIcon host window exists. H.NotifyIcon registers by a GUID I can't read from outside, so the shell query could not confirm the icon itself. **Not confirmed visually** |
+| Settings window | `--settings` opens it, screenshot `avalonia-settings.png` | The new `--settings` flag opens it, screenshot `maui-settings.png`. (A first check missed it because a freshly built binary takes 20–30 s on its first start) |
+| Screenshots | `avalonia-overlay.png`, `avalonia-settings.png`, plus `*-before-fix.png` | `maui-overlay.png`, `maui-settings.png` |
+
+MAUI bubble problems you can see in `maui-overlay.png` (not fixed):
+- A white 1 px rectangular border stays around the whole window, even with `SetBorderAndTitleBar(false, false)`.
+- The card looks much more see-through than its 90 % alpha, so whatever is behind it shows through the text.
+- In dark mode the text is white on the light card, the same contrast bug Avalonia had (Avalonia is now fixed).
+- The settings window has no title text in its title bar.
 
 ## Fixes made
 - **MAUI build**: MAUI 10.0.20 pins the WindowsAppSDK 1.7 meta-package, while WinUIEx 2.9 pulls the 1.8 parts. The MSIX targets then fail with an error about `CustomBeforeMicrosoftCommonTargets`. Fixed by referencing `Microsoft.WindowsAppSDK 1.8.*` for Windows. Also fixed `IActivationState`, which is in `Microsoft.Maui`, not `ApplicationModel`.
@@ -35,5 +41,5 @@ Startup noise: the first launch of each new binary took 22–31 s, and the Avalo
 Build warnings: none for Avalonia or WPF. MAUI gave 5 MSB4011 "imported again" warnings before the WindowsAppSDK pin and none after it.
 
 ## Open
-- The MAUI settings window does not open from `--settings`, and the MAUI tray icon is not confirmed visually.
+- The MAUI tray icon is not confirmed visually (look in the notification-area overflow), and the MAUI bubble problems listed above are not fixed.
 - A valid MAUI overlay-latency measurement is still needed (for example `CompositionTarget.Rendering` on WinUI).
