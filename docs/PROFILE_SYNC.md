@@ -47,9 +47,17 @@ chooses by picking the folder; reading itself still sends nothing anywhere.
 
 ## Learner model
 
-`Profile/Models/LearnerModel` is rebuilt from the events above and has two
-layers.
+`Profile/Models/LearnerModel` is rebuilt from the events above. It has a
+prior and two layers.
 
+- **Prior**: the chance the reader knows a word before there is any evidence
+  about it, σ(ability − 1.5·ln(frequency rank)). The rank comes from the
+  language pack (none ships yet; without one every word starts unknown, as
+  before). Ability is learnt from words met for the first time, which the
+  model did not choose: a first-met word is looked up with chance
+  trust × (1 − prior). Research finds frequency × learner level the strongest
+  single predictor of which words a learner knows. Very likely words start as
+  probe candidates; the prior alone never puts a word back in Danish.
 - **Behaviour layer** (`SkipReliabilityModel`): for a sentence session, the
   chance that this reader would have hovered a word there had it been unknown.
   Its labels are words the reader looked up between an hour and a week
@@ -58,20 +66,34 @@ layers.
   layer learns both how this reader's pointer looks when giving up and how
   diligent the reader is overall. Lookup counts in the sentence itself are not
   features, because they would leak the label. Until it has 40 or so examples
-  its output is blended with a cautious 0.3.
+  its output is blended with a cautious 0.3. A sentence over which the pointer
+  sat still with no lookup (mean speed under 0.1 line-heights a second) counts
+  for nothing: the reader was not using the pointer to read it.
 - **Word layer** (`WordMemory`): a half-life per word. A lookup shortens it;
-  a skip lengthens it in proportion to the behaviour layer's trust, but skips
-  alone stop at a probe candidate. A word goes back to Danish only through
-  Knew, a remembered review, or quiet probes: each passed probe adds
-  `-ln(1 - trust)` of evidence, and a word is confirmed once that reaches what
-  one pass by a careful, engaged reader gives. A reader who rarely looks words
-  up therefore needs passes on several separate days. A failed probe or a
-  lookup resets the evidence.
+  a skip lengthens it in proportion to trust, but skips alone stop at a probe
+  candidate. A word goes back to Danish only through Knew, a remembered
+  review, or quiet probes: each passed probe adds `-ln(1 - trust)` of
+  evidence, and a word is confirmed once prior and evidence together reach
+  90% (between 0.5 and 2.2 nats; 1.6 when the rank is unknown). A reader who
+  rarely looks words up therefore needs passes on several separate days. A
+  failed probe or a lookup resets the evidence.
+
+**Measuring it on real reading.** `ChooseProbe` gives one probe in twenty to a
+word picked at random (met before, not Danish, not looked up in three days),
+marked `Explore` in its event, so the model also hears about words it would not
+have picked. Every Danish word in an opened bridged line is a probe as well:
+`ModelTally.DanishPrecision` estimates, per word occurrence, the share of
+Danish words the reader really knows (lookups divided by the summed trust).
+Read it at the end of the recording period.
 
 `dotnet run --project Tests/CoreChecks -- --simulate` replays a month by three
-synthetic readers (careful, lazy, gives up on hard sentences); `SIM_SEEDS=30`
-runs more seeds and `SIM_TRACE=Lazy:10` prints one run day by day. The
-tuning targets (at least 90% of Danish words really known on every day, a
-careful reader gets 20 words back within a week, giving up earns no trust)
-are checked in `Tests/CoreChecks/SimulationChecks.cs`. These readers are
-caricatures; the recording mode supplies real behaviour.
+synthetic readers (careful, lazy, gives up on hard sentences), with and without
+frequency ranks. They learn a word from one look at its meaning one time in
+ten, close to what studies of reading for meaning find, forget unused words,
+and read one sentence in ten with the pointer parked. `SIM_SEEDS=30` runs more
+seeds; `SIM_TRACE=Lazy:10` prints one run day by day and `SIM_TRACE=Lazy:bad`
+prints every day below 85%. The tuning targets (at least 90% of Danish words
+really known on every day, a careful reader gets 20 words back within about a
+week, giving up earns no trust) are checked in
+`Tests/CoreChecks/SimulationChecks.cs`. These readers are caricatures; the
+recording mode supplies real behaviour.

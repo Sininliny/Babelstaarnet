@@ -96,11 +96,11 @@ internal static class LearnerModelChecks
         weak.Probed(true, T0, trust: 0.2);
         weak.Probed(true, T0.AddHours(2), trust: 0.2);
         Check(!weak.Confirmed && weak.ProbeEvidence < 0.25, "Low-trust passes on one day count once and do not confirm.");
-        for (int day = 1; day < 6; day++) weak.Probed(true, T0.AddDays(day), trust: 0.2);
+        for (int day = 1; day < 8; day++) weak.Probed(true, T0.AddDays(day), trust: 0.2);
         Check(weak.Confirmed, "Enough low-trust passes on separate days confirm the word.");
-        weak.Hovered(T0.AddDays(6));
-        weak.Hovered(T0.AddDays(6.5));
-        Check(!weak.Confirmed && weak.ProbeEvidence == 0, "Lookups soon after start the evidence again.");
+        weak.Hovered(T0.AddDays(9));
+        weak.Hovered(T0.AddDays(9.5));
+        Check(!weak.Confirmed && weak.ProbeEvidence == 0, $"Lookups soon after start the evidence again (confirmed {weak.Confirmed}, half-life {weak.HalfLifeDays:F2}, evidence {weak.ProbeEvidence:F2}).");
 
         // Repeated rereading of the same page earns at most one credit per 12 h.
         var memory = new WordMemory();
@@ -117,6 +117,65 @@ internal static class LearnerModelChecks
         Check(twoDevices.Behaviour.Examples == 0, "Another device's sentence does not claim this device's lookups.");
         twoDevices.Apply(Session("device-a1", T0.AddHours(2).AddSeconds(5), Engaged()));
         Check(twoDevices.Behaviour.Examples == 1 && twoDevices.Behaviour.ExamplesLookedUp == 1, "The lookup is counted with its own device's sentence.");
+
+        // A parked pointer shows nothing either way.
+        var parkedModel = new LearnerModel();
+        Habituate(parkedModel, 100, diligent: true);
+        var parked = new SentenceFeatures { DwellSeconds = 6, WordCount = 12, ExpectedUnknown = 4, MeanSpeed = 0.01 };
+        int examplesBefore = parkedModel.Behaviour.Examples;
+        parkedModel.Apply(Session(T0, parked, "sol"));
+        Check(parkedModel.Trust(parked) == 0 && parkedModel.Help("sol", T0.AddMinutes(1)) == WordHelp.English
+            && parkedModel.Behaviour.Examples == examplesBefore, "A sentence read with the pointer parked earns no credit and teaches no habit.");
+
+        // The frequency prior: common words start as probe candidates, never
+        // as Danish; rare ones need more evidence than common ones.
+        var ranked = new LearnerModel(rank: w => w switch { "dag" => 3, "hus" => 30, "fjord" => 4000, _ => null });
+        Check(ranked.Help("dag", T0) == WordHelp.Probe, "A very common word starts as a probe candidate.");
+        Check(ranked.Help("fjord", T0) == WordHelp.English && ranked.Help("ukendt", T0) == WordHelp.English, "Rare and unranked words start in English.");
+        double common = WordMemory.RequiredEvidence(ranked.Prior("dag")), rare = WordMemory.RequiredEvidence(ranked.Prior("fjord"));
+        Check(common == WordMemory.MinimumConfirmEvidence && rare == WordMemory.MaximumConfirmEvidence && WordMemory.RequiredEvidence(null) == WordMemory.ConfirmEvidence,
+            "Confirmation needs less evidence for likely words, more for unlikely ones, and the default when the rank is unknown.");
+        ranked.Apply(Session(T0, Engaged(), "dag"));
+        Check(ranked.Help("dag", T0.AddMinutes(1)) != WordHelp.Danish, "The prior alone never puts a word back in Danish.");
+
+        // Ability follows first meetings: skipped common words raise it,
+        // looked-up ones lower it.
+        var skipper = new LearnerModel(rank: w => w.StartsWith("r", StringComparison.Ordinal) ? int.Parse(w[1..]) : null);
+        var looker = new LearnerModel(rank: w => w.StartsWith("r", StringComparison.Ordinal) ? int.Parse(w[1..]) : null);
+        Habituate(skipper, 60, diligent: true); Habituate(looker, 60, diligent: true);
+        for (int i = 0; i < 100; i++)
+        {
+            var at = T0.AddMinutes(i * 10);
+            string w = "r" + (100 + i);
+            skipper.Apply(Session(at, Engaged(), w));
+            looker.Apply(Word(at, LearningEventKind.Hover, w));
+            looker.Apply(Session(at.AddSeconds(5), Engaged()));
+        }
+        Check(skipper.Ability > LearnerModel.StartingAbility + 0.5 && looker.Ability < LearnerModel.StartingAbility - 0.5, "Ability rises with common words read past and falls with common words looked up.");
+
+        // Exploration picks words met before, not Danish and not just looked up.
+        var explorer = new LearnerModel(w => w == "og");
+        explorer.Apply(Session(T0, Engaged(), "kat", "hund"));
+        explorer.Apply(Word(T0.AddDays(1), LearningEventKind.Hover, "hund"));
+        explorer.Apply(Session(T0.AddDays(1).AddSeconds(5), Engaged()));
+        var random = new Random(1);
+        int explored = 0;
+        for (int i = 0; i < 2000; i++)
+            if (explorer.ChooseProbe(["og", "kat", "hund", "ny"], T0.AddDays(1.5), random) is { Explore: true } pick)
+            {
+                explored++;
+                Check(pick.Word == "kat", $"Exploration avoids structural, unseen and just looked-up words, picked {pick.Word}.");
+                checks--; // one check for the lot, below
+            }
+        Check(explored is > 60 and < 150, $"About one probe in twenty explores, got {explored} of 2000.");
+
+        // Danish words in an opened bridged line are counted as probes.
+        var tally = new LearnerModel(w => w == "og");
+        Habituate(tally, 60, diligent: true);
+        tally.Apply(Word(T0, LearningEventKind.Known, "kat"));
+        tally.Apply(Word(T0.AddMinutes(1), LearningEventKind.Hover, "hus"));
+        tally.Apply(Session(T0.AddMinutes(1).AddSeconds(5), Engaged(), "kat", "og"));
+        Check(tally.Tally.DanishShown > 0 && tally.Tally.DanishLookedUp == 0, "A Danish word left alone in an opened line counts towards precision; structural words do not.");
 
         // Replays agree: the same events give the same model.
         var again = new LearnerModel();

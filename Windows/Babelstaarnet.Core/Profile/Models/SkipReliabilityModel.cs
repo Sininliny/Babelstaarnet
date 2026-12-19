@@ -27,7 +27,7 @@ namespace Babelstaarnet.Core.Profile.Models;
 public sealed class SkipReliabilityModel
 {
     public const string Name = "skip-reliability";
-    public const int Version = 2;
+    public const int Version = 3;
 
     public static readonly string[] FeatureNames =
     [
@@ -81,6 +81,15 @@ public sealed class SkipReliabilityModel
             exit,
         ];
     }
+
+    /// Below this mean speed, in line-heights per second, with no lookup, the
+    /// pointer was parked over the sentence rather than used to read it.
+    public const double ParkedSpeed = 0.1;
+
+    /// The pointer sat still and nothing was looked up: the reader was reading
+    /// with their eyes alone, or elsewhere. A word left alone then says
+    /// nothing either way, and the session is not a pointer habit to learn.
+    public static bool IsParked(SentenceFeatures f) => f.HoveredWords == 0 && f.MeanSpeed < ParkedSpeed;
 
     /// Learn the reader's baseline from a session after it has been scored.
     public void Observe(SentenceFeatures f)
