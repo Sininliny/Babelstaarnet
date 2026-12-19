@@ -91,6 +91,34 @@ prior and two layers.
   nearest confirmation, which turns the same passes into confirmed words
   sooner.
 
+## Learning loop
+
+One loop, one state. Events are the only record; `LearnerModel` rebuilt from
+them is the only judge of what the reader knows; `ReadingPlan` is the only
+place that turns it into what the reader sees. The Word Book's familiarity
+(`LearnerModel.Level`, 0–5) and review schedule (`ReviewDue`: when recall
+falls to 90%) are views of the same model and are never written back. The
+reader simulation plans its lines with `ReadingPlan` too, so what it checks is
+the code that ships. Its invariants, each checked in
+`Tests/CoreChecks/LearningLoopChecks.cs`:
+
+- Looking a word up is never progress. Skips alone stop at a probe candidate;
+  only Knew, a remembered review or passed probes confirm.
+- Every Danish word is a test: one looked up goes back at once.
+- A word looked up in the last day is never the probe (`LookupRest`): its
+  meaning was just on screen.
+- A plan is made when the line opens and only ever gains help: the focus word
+  always has its meaning, full support has no probe, a word asked about twice
+  in ten minutes is not challenged, and asking about the probe fails it.
+- `SentenceHelp` (whole-sentence meaning) is recorded and changes no word.
+- `PrecisionCalibration` raises the evidence confirmation needs (up to 2.5×)
+  when recent Danish words are looked up more than 10% of the time even on an
+  optimistic reading, and lets it fall back slowly once they are not. In the
+  simulation it never has to act; it is a safety net for real readers.
+- `LegacyImport` turns an old Level vocabulary into seed events once per
+  device: Knew and remembered reviews carry over, saved words stay saved, and
+  Levels reached by meeting words carry nothing.
+
 **Measuring it on real reading.** `ChooseProbe` gives one probe in twenty to a
 word picked at random (met before, not Danish, not looked up in three days),
 marked `Explore` in its event, so the model also hears about words it would not

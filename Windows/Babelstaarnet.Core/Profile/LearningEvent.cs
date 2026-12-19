@@ -24,6 +24,9 @@ public enum LearningEventKind
     ProbeOutcome = 6,
     /// The reader saved a word to the Word Book.
     Saved = 7,
+    /// The reader asked for the whole sentence's meaning. Recorded only: it
+    /// says the sentence needed help, not that any word in it is unknown.
+    SentenceHelp = 8,
 }
 
 public sealed record LearningEvent
