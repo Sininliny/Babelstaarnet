@@ -103,9 +103,27 @@ public sealed class LearnerModel : ILearningProjection
                 && !(lastLookup.TryGetValue(w, out var l) && now - l < ExplorationRest)).Distinct(StringComparer.Ordinal).ToList();
             if (pool.Count > 0) return (pool[random.Next(pool.Count)], true);
         }
+        // A sentence holds one probe, so spend it where a pass would count
+        // and would bring a word closest to confirmation; ties go to the
+        // earlier word.
+        string? best = null;
+        (bool Counts, double Remaining) bestValue = default;
         foreach (var w in sentence)
-            if (w.Length > 0 && Help(w, now) == WordHelp.Probe) return (w, false);
-        return null;
+        {
+            if (w.Length == 0 || Help(w, now) != WordHelp.Probe) continue;
+            var value = ProbeValue(w, now);
+            if (best is null || value.Counts && !bestValue.Counts || value.Counts == bestValue.Counts && value.Remaining < bestValue.Remaining - 1e-9)
+                (best, bestValue) = (w, value);
+        }
+        return best is null ? null : (best, false);
+    }
+
+    /// Whether a pass on this word now would count, and how much evidence it
+    /// still needs to be confirmed.
+    private (bool Counts, double Remaining) ProbeValue(string word, DateTimeOffset now)
+    {
+        double required = WordMemory.RequiredEvidence(Prior(word));
+        return words.TryGetValue(word, out var m) ? (m.PassWouldCount(now), Math.Max(0, required - m.ProbeEvidence)) : (true, required);
     }
 
     public void Apply(LearningEvent e)

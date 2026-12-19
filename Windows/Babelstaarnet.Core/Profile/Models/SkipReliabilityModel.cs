@@ -22,12 +22,17 @@ namespace Babelstaarnet.Core.Profile.Models;
 /// Features that count lookups in the sentence itself are deliberately left
 /// out: the label is a lookup in that sentence, so they would leak it.
 ///
-/// The model starts from hand-set weights and is pulled back towards them, so
-/// a handful of examples cannot swing it.
+/// The model starts from hand-set weights and is an online Bayesian logistic
+/// regression around them: it keeps how uncertain each weight still is, so an
+/// early example moves it a lot and the thousandth very little. A constant
+/// step size would keep reacting to the last few dozen examples and leave
+/// trust noisy long after the reader's habits are clear; noisy trust means
+/// overconfident probes. A little uncertainty is added back with every
+/// example so the model can still follow a reader whose habits change.
 public sealed class SkipReliabilityModel
 {
     public const string Name = "skip-reliability";
-    public const int Version = 3;
+    public const int Version = 4;
 
     public static readonly string[] FeatureNames =
     [
@@ -46,10 +51,18 @@ public sealed class SkipReliabilityModel
     public const double CautiousTrust = 0.3;
     public const int CautiousExamples = 40;
 
-    private const double LearningRate = 0.05;
-    private const double PullToPrior = 0.01;
+    /// Prior variance of each weight: how far the reader may plausibly be
+    /// from the hand-set habits.
+    public const double PriorVariance = 0.5;
+    /// Variance added to each weight per example, so old habits fade over a
+    /// few hundred examples instead of being held for ever.
+    public const double Drift = 0.0005;
 
+    private static readonly int Size = Prior.Length;
     private readonly double[] weights = (double[])Prior.Clone();
+    /// Covariance of the weights, row-major.
+    private readonly double[] covariance = InitialCovariance();
+    private readonly double[] scratch = new double[Prior.Length];
     private RunningStats dwellPerWord, exitSpeed;
 
     public int Examples { get; private set; }
@@ -58,7 +71,15 @@ public sealed class SkipReliabilityModel
     public void Reset()
     {
         Array.Copy(Prior, weights, Prior.Length);
+        Array.Copy(InitialCovariance(), covariance, covariance.Length);
         dwellPerWord = default; exitSpeed = default; Examples = ExamplesLookedUp = 0;
+    }
+
+    private static double[] InitialCovariance()
+    {
+        var c = new double[Prior.Length * Prior.Length];
+        for (int i = 0; i < Prior.Length; i++) c[i * Prior.Length + i] = PriorVariance;
+        return c;
     }
 
     /// Features relative to this reader's own habits, so a fast reader's
@@ -110,13 +131,47 @@ public sealed class SkipReliabilityModel
 
     /// One online step: a word the reader needed recently was in this
     /// session, and they did or did not look it up again.
+    ///
+    /// The update is the extended Kalman filter for logistic regression
+    /// (a one-step Laplace approximation): with p the prediction and
+    /// v = p(1 − p), Σ ← Σ − v·Σx(Σx)ᵀ / (1 + v·xᵀΣx), then w ← w + Σx·(y − p).
+    /// It is exact arithmetic in a fixed order, so every device replaying the
+    /// same events arrives at the same weights.
     public void Train(double[] x, bool lookedUp)
     {
-        double error = (lookedUp ? 1 : 0) - Predict(x);
-        for (int i = 0; i < weights.Length; i++)
-            weights[i] += LearningRate * (error * x[i] - PullToPrior * (weights[i] - Prior[i]));
+        for (int i = 0; i < Size; i++) covariance[i * Size + i] += Drift;
+        double p = Predict(x), v = p * (1 - p);
+        double spread = 0;
+        for (int i = 0; i < Size; i++)
+        {
+            double sum = 0;
+            for (int j = 0; j < Size; j++) sum += covariance[i * Size + j] * x[j];
+            scratch[i] = sum;
+            spread += x[i] * sum;
+        }
+        double gain = v / (1 + v * spread);
+        for (int i = 0; i < Size; i++)
+        for (int j = 0; j < Size; j++)
+            covariance[i * Size + j] -= gain * scratch[i] * scratch[j];
+        // Σx under the updated covariance is Σx / (1 + v·xᵀΣx).
+        double error = (lookedUp ? 1 : 0) - p, step = error / (1 + v * spread);
+        for (int i = 0; i < Size; i++) weights[i] += step * scratch[i];
         Examples++;
         if (lookedUp) ExamplesLookedUp++;
+    }
+
+    /// How uncertain the prediction for a session like this still is: the
+    /// variance of w·x.
+    public double Uncertainty(double[] x)
+    {
+        double spread = 0;
+        for (int i = 0; i < Size; i++)
+        {
+            double sum = 0;
+            for (int j = 0; j < Size; j++) sum += covariance[i * Size + j] * x[j];
+            spread += x[i] * sum;
+        }
+        return Math.Max(0, spread);
     }
 
     public Dictionary<string, double> Weights()

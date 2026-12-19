@@ -36,6 +36,7 @@ internal static class SimulationChecks
                     break;
                 case ReaderSimulation.Reader.Lazy:
                     Check(r.LookupRate < 0.35, $"{who}: the reader is seen to let needed words go by, relookup rate {r.LookupRate:F2}.");
+                    Check(r.Danish >= 10, $"{who}: a reader who seldom looks words up still gets common words back, got {r.Danish}.");
                     Check(r.LazyReliability < 0.45, $"{who}: such a reader's skips earn little trust, got {r.LazyReliability:F2}.");
                     break;
             }

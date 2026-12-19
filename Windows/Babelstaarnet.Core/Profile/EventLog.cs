@@ -1,5 +1,7 @@
+using System.Buffers;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Babelstaarnet.Core.Profile;
 
@@ -21,7 +23,7 @@ public sealed class EventLogWriter
         lock (gate)
         {
             var e = draft with { Version = LearningEvent.CurrentVersion, Device = folder.DeviceId, Sequence = ++sequence };
-            string line = JsonSerializer.Serialize(e) + "\n";
+            string line = JsonSerializer.Serialize(e, ProfileJson.Default.LearningEvent) + "\n";
             string file = folder.EventFile(e.At);
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);
             using var stream = new FileStream(file, FileMode.Append, FileAccess.Write, FileShare.Read);
@@ -91,28 +93,44 @@ public sealed class EventLogReader
     internal static List<LearningEvent> ReadComplete(string file, long offset, out long consumed)
     {
         var events = new List<LearningEvent>();
-        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        stream.Seek(offset, SeekOrigin.Begin);
-        using var memory = new MemoryStream();
-        stream.CopyTo(memory);
-        byte[] bytes = memory.ToArray();
-        int start = 0;
         consumed = offset;
-        for (int i = 0; i < bytes.Length; i++)
+        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 1);
+        long available = stream.Length - offset;
+        if (available <= 0) return events;
+        stream.Seek(offset, SeekOrigin.Begin);
+        // One pooled buffer for what is new, instead of copying it through a
+        // growing MemoryStream and again into an array: years of events are
+        // read at start-up, so the copies were most of the memory it took.
+        byte[] bytes = ArrayPool<byte>.Shared.Rent((int)Math.Min(available, int.MaxValue));
+        try
         {
-            if (bytes[i] != (byte)'\n') continue;
-            var line = new ReadOnlySpan<byte>(bytes, start, i - start);
-            start = i + 1;
-            consumed = offset + start;
-            if (line.IsEmpty) continue;
-            try
+            int length = stream.ReadAtLeast(bytes.AsSpan(0, (int)Math.Min(available, bytes.Length)), (int)Math.Min(available, bytes.Length), throwOnEndOfStream: false);
+            int start = 0;
+            ReadOnlySpan<byte> data = bytes.AsSpan(0, length);
+            while (start < data.Length)
             {
-                var e = JsonSerializer.Deserialize<LearningEvent>(line);
-                // Events from a newer format are kept out rather than misread.
-                if (e is not null && e.Version <= LearningEvent.CurrentVersion && e.Sequence > 0) events.Add(e);
+                int newline = data[start..].IndexOf((byte)'\n');
+                if (newline < 0) break; // the rest of this line has not arrived yet
+                var line = data.Slice(start, newline);
+                start += newline + 1;
+                consumed = offset + start;
+                if (line.IsEmpty) continue;
+                try
+                {
+                    var e = JsonSerializer.Deserialize(line, ProfileJson.Default.LearningEvent);
+                    // Events from a newer format are kept out rather than misread.
+                    if (e is not null && e.Version <= LearningEvent.CurrentVersion && e.Sequence > 0) events.Add(e);
+                }
+                catch (JsonException) { /* one damaged line never costs the rest */ }
             }
-            catch (JsonException) { /* one damaged line never costs the rest */ }
         }
+        finally { ArrayPool<byte>.Shared.Return(bytes); }
         return events;
     }
 }
+
+/// Compile-time JSON for the event log, so reading years of events does not
+/// go through reflection. The format is the same as the reflection-based
+/// serializer's.
+[JsonSerializable(typeof(LearningEvent))]
+internal sealed partial class ProfileJson : JsonSerializerContext;
