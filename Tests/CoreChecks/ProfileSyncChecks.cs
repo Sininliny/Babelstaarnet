@@ -60,9 +60,17 @@ internal static class ProfileSyncChecks
         var after = readA.ReadNew();
         Check(after.Count == 1 && after[0].Word == "hund", "Conflict copies are ignored and one damaged line costs nothing else.");
 
+        // The compiled serializer writes exactly what the reflection-based
+        // one wrote, so existing event files and other app versions agree.
+        var sample = new EventLogWriter(b).Append(new LearningEvent { At = t0.AddMinutes(4.5), Kind = LearningEventKind.SentenceSession, Skipped = ["kat", "æble"],
+            Features = new SentenceFeatures { DwellSeconds = 4.25, WordCount = 9, ForwardShare = 0.9, FirstHoverLatency = 1.5 } });
+        string lastLine = File.ReadAllLines(fileB)[^1];
+        Check(lastLine == System.Text.Json.JsonSerializer.Serialize(sample), "Event lines keep the reflection serializer's exact format.");
+        Check(readA.ReadNew().Single().Skipped![1] == "æble", "Non-ASCII word keys survive the round trip.");
+
         // A restarted writer continues the sequence rather than reusing it.
         var again = new EventLogWriter(b).Append(new LearningEvent { At = t0.AddMinutes(5), Kind = LearningEventKind.Hover, Word = "fisk" });
-        Check(again.Sequence == 4, "Sequences survive a restart.");
+        Check(again.Sequence == 5, "Sequences survive a restart.");
 
         // Snapshots are only used when they were built from the same events.
         replayA.Add(readA.ReadNew());

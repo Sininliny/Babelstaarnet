@@ -55,7 +55,10 @@ prior and two layers.
   language pack (none ships yet; without one every word starts unknown, as
   before). Ability is learnt from words met for the first time, which the
   model did not choose: a first-met word is looked up with chance
-  trust × (1 − prior). Research finds frequency × learner level the strongest
+  trust × (1 − prior). Only 70% of the prior's log-odds count towards
+  confirmation: a rank list is one curve for the whole language, a reader's
+  own curve is flatter, and taken at face value the prior is overconfident on
+  the common words probes are most often spent on. Research finds frequency × learner level the strongest
   single predictor of which words a learner knows. Very likely words start as
   probe candidates; the prior alone never puts a word back in Danish.
 - **Behaviour layer** (`SkipReliabilityModel`): for a sentence session, the
@@ -65,7 +68,12 @@ prior and two layers.
   was it looked up again? That label is unbiased in both directions, so the
   layer learns both how this reader's pointer looks when giving up and how
   diligent the reader is overall. Lookup counts in the sentence itself are not
-  features, because they would leak the label. Until it has 40 or so examples
+  features, because they would leak the label. It is an online Bayesian
+  logistic regression around hand-set weights (an extended Kalman filter): it
+  keeps how uncertain each weight is, so early examples move it a lot and later
+  ones little, and a little uncertainty is added back per example so it can
+  follow changing habits. A constant step size kept reacting to the last few
+  dozen examples, and noisy trust means overconfident probes. Until it has 40 or so examples
   its output is blended with a cautious 0.3. A sentence over which the pointer
   sat still with no lookup (mean speed under 0.1 line-heights a second) counts
   for nothing: the reader was not using the pointer to read it.
@@ -76,7 +84,12 @@ prior and two layers.
   evidence, and a word is confirmed once prior and evidence together reach
   90% (between 0.5 and 2.2 nats; 1.6 when the rank is unknown). A reader who
   rarely looks words up therefore needs passes on several separate days. A
-  failed probe or a lookup resets the evidence.
+  failed probe or a lookup resets the evidence, and a lookup always ends
+  confirmation: a word looked up while shown in Danish goes back at once.
+  A sentence holds one probe, so `ChooseProbe` spends it where a pass would
+  count (not on a word passed in the last 20 hours) and on the candidate
+  nearest confirmation, which turns the same passes into confirmed words
+  sooner.
 
 **Measuring it on real reading.** `ChooseProbe` gives one probe in twenty to a
 word picked at random (met before, not Danish, not looked up in three days),
@@ -91,7 +104,8 @@ synthetic readers (careful, lazy, gives up on hard sentences), with and without
 frequency ranks. They learn a word from one look at its meaning one time in
 ten, close to what studies of reading for meaning find, forget unused words,
 and read one sentence in ten with the pointer parked. `SIM_SEEDS=30` runs more
-seeds; `SIM_TRACE=Lazy:10` prints one run day by day and `SIM_TRACE=Lazy:bad`
+seeds; the last column is how far the trust put on each probe is from the
+synthetic reader's real lookup chance (RMS). `SIM_TRACE=Lazy:10` prints one run day by day and `SIM_TRACE=Lazy:bad`
 prints every day below 85%. The tuning targets (at least 90% of Danish words
 really known on every day, a careful reader gets 20 words back within about a
 week, giving up earns no trust) are checked in

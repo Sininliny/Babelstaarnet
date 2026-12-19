@@ -40,12 +40,12 @@ internal static class ReaderSimulation
         foreach (bool withRanks in new[] { true, false })
         {
             Console.WriteLine(withRanks ? "With frequency ranks:" : "Without frequency ranks:");
-            Console.WriteLine("reader                   danish  precision  estimated  worst  learned  day>=20  probes  passed  examples  trust(engaged/lazy/gaveup) relookup");
+            Console.WriteLine("reader                   danish  precision  estimated  worst  learned  day>=20  probes  passed  examples  trust(engaged/lazy/gaveup) relookup trust-rmse");
             foreach (var reader in Enum.GetValues<Reader>())
             for (int seed = 7; seed < 7 + seeds; seed++)
             {
                 var r = Simulate(reader, seed, withRanks);
-                Console.WriteLine($"{reader,-24} {r.Danish,6} {r.Precision,10:P0} {r.EstimatedPrecision,10:P0} {r.WorstDailyPrecision,6:P0} {r.Learned,8} {Day(r.DayReached20),8} {r.Probes,7} {r.Passed,7} {r.Examples,9}  {r.EngagedReliability:F2}/{r.LazyReliability:F2}/{r.GaveUpReliability:F2} {r.LookupRate:F2}");
+                Console.WriteLine($"{reader,-24} {r.Danish,6} {r.Precision,10:P0} {r.EstimatedPrecision,10:P0} {r.WorstDailyPrecision,6:P0} {r.Learned,8} {Day(r.DayReached20),8} {r.Probes,7} {r.Passed,7} {r.Examples,9}  {r.EngagedReliability:F2}/{r.LazyReliability:F2}/{r.GaveUpReliability:F2} {r.LookupRate:F2} {r.ProbeTrustError:F3}");
             }
         }
         return 0;
@@ -61,7 +61,7 @@ internal static class ReaderSimulation
         int Danish, double Precision, int Learned, int DayReached20, double WorstDailyPrecision,
         int Probes, int Passed, int Examples,
         double EngagedReliability, double LazyReliability, double GaveUpReliability, double LookupRate,
-        double EstimatedPrecision);
+        double EstimatedPrecision, double ProbeTrustError);
 
     internal static Result Simulate(Reader reader, int seed) => Simulate(reader, seed, withRanks: true);
 
@@ -84,6 +84,9 @@ internal static class ReaderSimulation
         var knownAtStart = new HashSet<string>(knows, StringComparer.Ordinal);
         long sequence = 0;
         int probes = 0, passed = 0, dayReached = -1;
+        // How far the trust put on each probe is from the reader's real chance
+        // of looking up an unknown word in that sentence.
+        double trustError = 0;
         double worstDaily = 1;
         var start = new DateTimeOffset(2026, 12, 1, 8, 0, 0, TimeSpan.Zero);
 
@@ -145,6 +148,8 @@ internal static class ReaderSimulation
                 if (probe is not null && model.ProbeWorthy(features))
                 {
                     probes++;
+                    double probeTrust = model.Trust(features);
+                    trustError += (probeTrust - lookup) * (probeTrust - lookup);
                     bool ok = !hovered.Contains(probe);
                     if (ok) passed++;
                     Emit(new LearningEvent { At = at.AddSeconds(features.DwellSeconds), Kind = LearningEventKind.ProbeOutcome, Word = probe, Success = ok, Features = features, Explore = explore ? true : null });
@@ -173,7 +178,7 @@ internal static class ReaderSimulation
             b.Predict(b.Features(new SentenceFeatures { DwellSeconds = 6, WordCount = 10, ExpectedUnknown = 3, HoveredWords = 2, ForwardShare = 0.9, ExitSpeed = 3, MeanSpeed = 2 })),
             b.Predict(b.Features(new SentenceFeatures { DwellSeconds = 3, WordCount = 10, ExpectedUnknown = 4, HoveredWords = 0, ForwardShare = 0.9, ExitSpeed = 3, MeanSpeed = 2 })),
             b.Predict(b.Features(new SentenceFeatures { DwellSeconds = 1, WordCount = 10, ExpectedUnknown = 6, HoveredWords = 0, ForwardShare = 0.2, ExitSpeed = 40, MeanSpeed = 20 })), b.Examples == 0 ? 0 : (double)b.ExamplesLookedUp / b.Examples,
-            model.Tally.DanishPrecision ?? -1);
+            model.Tally.DanishPrecision ?? -1, probes == 0 ? 0 : Math.Sqrt(trustError / probes));
     }
 
     private static (int Count, double Precision) Danish(LearnerModel model, HashSet<string> structural, HashSet<string> knows, DateTimeOffset at)

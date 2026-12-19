@@ -177,6 +177,53 @@ internal static class LearnerModelChecks
         tally.Apply(Session(T0.AddMinutes(1).AddSeconds(5), Engaged(), "kat", "og"));
         Check(tally.Tally.DanishShown > 0 && tally.Tally.DanishLookedUp == 0, "A Danish word left alone in an opened line counts towards precision; structural words do not.");
 
+        // A word looked up while it is shown in Danish goes back at once,
+        // however long it had been known.
+        var relapse = new LearnerModel();
+        relapse.Apply(Word(T0, LearningEventKind.Known, "kat"));
+        relapse.Apply(Word(T0.AddDays(10), LearningEventKind.Known, "kat"));
+        Check(relapse.Help("kat", T0.AddDays(11)) == WordHelp.Danish, "Knew twice makes a long-lived Danish word.");
+        relapse.Apply(Word(T0.AddDays(12), LearningEventKind.Hover, "kat"));
+        Check(relapse.Help("kat", T0.AddDays(12).AddMinutes(1)) != WordHelp.Danish && relapse.Words["kat"].ProbeEvidence == 0,
+            "A lookup of a Danish word ends its confirmation and restarts the probe evidence.");
+
+        // The one probe in a sentence goes where a pass would count, and to
+        // the word nearest confirmation; a word passed this morning waits.
+        var chooser = new LearnerModel();
+        for (int half = 0; half < 16; half++) chooser.Apply(Session(T0.AddHours(half * 12 + 6), Engaged(), "sol", "regn", "sne"));
+        var probeDay = T0.AddDays(8);
+        chooser.Apply(Word(probeDay, LearningEventKind.ProbeOutcome, "regn", true, Engaged()));
+        chooser.Apply(Word(probeDay.AddHours(-30), LearningEventKind.ProbeOutcome, "sne", true, Engaged()));
+        Check(chooser.Help("sol", probeDay.AddHours(1)) == WordHelp.Probe && chooser.Help("regn", probeDay.AddHours(1)) == WordHelp.Probe
+            && chooser.Help("sne", probeDay.AddHours(1)) == WordHelp.Probe, $"All three words are probe candidates ({chooser.Help("sol", probeDay.AddHours(1))}, {chooser.Help("regn", probeDay.AddHours(1))}, {chooser.Help("sne", probeDay.AddHours(1))}).");
+        Check(chooser.ChooseProbe(["sol", "regn", "sne"], probeDay.AddHours(1), new NoExploration()) is { Word: "sne", Explore: false },
+            "The probe goes to the word with the most evidence already, not to one passed an hour ago or the first in the sentence.");
+        Check(chooser.ChooseProbe(["sol", "regn"], probeDay.AddHours(1), new NoExploration()) is { Word: "sol" },
+            "A word passed an hour ago is not probed again while another candidate would count.");
+        Check(chooser.ChooseProbe(["regn"], probeDay.AddHours(1), new NoExploration()) is { Word: "regn" },
+            "With no other candidate it may still be probed.");
+
+        // The behaviour layer settles: once it has seen a reader for a while,
+        // two runs of the same habits agree closely, and a late example moves
+        // it far less than an early one.
+        var first = new SkipReliabilityModel();
+        var second = new SkipReliabilityModel();
+        var x = first.Features(Engaged());
+        double startingUncertainty = first.Uncertainty(x);
+        double earlyBefore = first.Predict(x);
+        first.Train(x, lookedUp: false);
+        double earlyMove = Math.Abs(first.Predict(x) - earlyBefore);
+        var noise = new Random(3);
+        for (int i = 0; i < 600; i++) first.Train(x, noise.NextDouble() < 0.25);
+        for (int i = 0; i < 600; i++) second.Train(x, noise.NextDouble() < 0.25);
+        double lateBefore = first.Predict(x);
+        first.Train(x, lookedUp: false);
+        double lateMove = Math.Abs(first.Predict(x) - lateBefore);
+        Check(Math.Abs(first.Predict(x) - 0.25) < 0.06 && Math.Abs(second.Predict(x) - 0.25) < 0.06,
+            $"The behaviour layer finds a reader's lookup rate, got {first.Predict(x):F2} and {second.Predict(x):F2} for 0.25.");
+        Check(lateMove < earlyMove / 5, $"A late example moves the behaviour layer far less than an early one ({lateMove:F4} vs {earlyMove:F4}).");
+        Check(first.Uncertainty(x) < startingUncertainty / 10, $"The behaviour layer becomes sure of what it has seen often ({first.Uncertainty(x):F3} from {startingUncertainty:F3}).");
+
         // Replays agree: the same events give the same model.
         var again = new LearnerModel();
         var once = new LearnerModel();
@@ -185,4 +232,10 @@ internal static class LearnerModelChecks
         Check(again.Behaviour.Weights()["bias"] == once.Behaviour.Weights()["bias"], "Replaying the same events gives identical weights.");
         return checks;
     }
+}
+
+/// A random source that never asks for exploration.
+internal sealed class NoExploration : Random
+{
+    public override double NextDouble() => 0.999;
 }

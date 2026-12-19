@@ -42,10 +42,17 @@ public sealed class WordMemory
     /// one real pass; however unlikely, it is reachable in a few good ones.
     public const double MinimumConfirmEvidence = 0.5, MaximumConfirmEvidence = 2.2;
 
+    /// Share of the prior's log-odds that counts towards confirmation. A rank
+    /// list is one curve for the whole language; a reader's own curve is
+    /// usually flatter (they miss some very common words and know some rare
+    /// ones), so taken at face value the prior is overconfident exactly on the
+    /// common words a quiet probe is most often spent on.
+    public const double PriorWeight = 0.7;
+
     /// Evidence needed when the prior chance the reader knows the word is
     /// <paramref name="prior"/>: enough to lift it to <see cref="ConfirmConfidence"/>.
     public static double RequiredEvidence(double? prior) => prior is not { } p ? ConfirmEvidence
-        : Math.Clamp(Logit(ConfirmConfidence) - Logit(Math.Clamp(p, 0.001, 0.999)), MinimumConfirmEvidence, MaximumConfirmEvidence);
+        : Math.Clamp(Logit(ConfirmConfidence) - PriorWeight * Logit(Math.Clamp(p, 0.001, 0.999)), MinimumConfirmEvidence, MaximumConfirmEvidence);
 
     private static double Logit(double p) => Math.Log(p / (1 - p));
     private static readonly TimeSpan SkipSpacing = TimeSpan.FromHours(12);
@@ -64,6 +71,11 @@ public sealed class WordMemory
     /// unknown, in nats: each pass adds -ln(1 - trust).
     public double ProbeEvidence { get; private set; }
     public DateTimeOffset? LastProbePass { get; private set; }
+
+    /// Whether a probe passed now would add evidence: passes closer together
+    /// than <see cref="ProbeSpacing"/> count once, so probing the word again
+    /// so soon could only take it back.
+    public bool PassWouldCount(DateTimeOffset now) => LastProbePass is not { } last || now - last >= ProbeSpacing;
 
     public static WordMemory Known(DateTimeOffset at) => new() { HalfLifeDays = 365, LastEvidence = at, Confirmed = true };
 
@@ -87,11 +99,15 @@ public sealed class WordMemory
         return p >= ProbeThreshold ? WordHelp.Probe : WordHelp.English;
     }
 
-    /// The reader looked the word up: they needed it, and just saw it.
+    /// The reader looked the word up: they needed it, and just saw it. That
+    /// is the clearest sign there is that the word is not known, whatever was
+    /// believed before, so it always ends confirmation and restarts the probe
+    /// evidence; a word looked up while it was shown in Danish goes back to
+    /// English (or a probe candidate) at once.
     public void Hovered(DateTimeOffset at)
     {
         HalfLifeDays = Math.Max(MinimumHalfLifeDays, HalfLifeDays * 0.6);
-        if (HalfLifeDays < PassiveCapDays) { Confirmed = false; ProbeEvidence = 0; }
+        Confirmed = false; ProbeEvidence = 0;
         LastEvidence = at;
     }
 
