@@ -425,6 +425,9 @@ final class LearnerProfileStore {
     static let maximumStoredLemmaCount = 20_000
     private var pendingEncounterSaves = 0
     private var lastSavedAt = Date.distantPast
+    /// The event profile, once attached: it alone decides what the reader
+    /// knows, and the Level fields are kept only for older versions.
+    private(set) var learning: LearningProfile?
 
     init(
         language: SourceLanguage,
@@ -462,7 +465,11 @@ final class LearnerProfileStore {
     }
 
     func familiarWordCount(at date: Date = Date()) -> Int {
-        entries.values.filter {
+        if let learning {
+            let now = LearningTime(date)
+            return entries.keys.filter { learning.model.level($0, at: now) >= 4 }.count
+        }
+        return entries.values.filter {
             $0.effectiveKnowledgeLevel(at: date) >= 4
         }.count
     }
@@ -491,6 +498,37 @@ final class LearnerProfileStore {
     func progress(
         forKey key: String,
         at date: Date = Date()
+    ) -> LearnerWordProgress {
+        var stored = storedProgress(forKey: key, at: date)
+        // Once the learner model decides, the level is only its view: no
+        // review date, so nothing decays it a second time on the way out.
+        if let learning {
+            stored.knowledgeLevel = learning.model.level(key, at: LearningTime(date))
+            stored.lastReviewedAt = nil
+        }
+        return stored
+    }
+
+    /// When a saved word is next due for review, once the learner model
+    /// decides; nil before that, for the Level schedule.
+    func reviewDue(forKey key: String, at date: Date = Date()) -> Date? {
+        learning?.model.reviewDue(key, at: LearningTime(date)).date
+    }
+
+    /// Hands knowledge to the learner model. The first time on this device
+    /// the existing words are carried over as seed events; `marker`, in local
+    /// state outside any sync folder, records that it happened.
+    func attachLearning(_ profile: LearningProfile, marker: URL, at date: Date = Date()) {
+        learning = profile
+        guard !FileManager.default.fileExists(atPath: marker.path) else { return }
+        profile.recordAll(LegacyImport.events(Array(entries.values), now: LearningTime(date)))
+        try? FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data(LearningTime(date).iso8601.utf8).write(to: marker, options: .atomic)
+    }
+
+    private func storedProgress(
+        forKey key: String,
+        at date: Date
     ) -> LearnerWordProgress {
         if let entry = entries[key] {
             return entry
@@ -531,7 +569,7 @@ final class LearnerProfileStore {
         }
         let isNewWord = entries[key] == nil
         makeRoomIfNeeded(for: key)
-        var entry = progress(for: key, at: date)
+        var entry = storedProgress(forKey: key, at: date)
         let previousLevel = entry.knowledgeLevel
         entry.encounterCount += 1
         entry.lastSeen = date
@@ -548,7 +586,9 @@ final class LearnerProfileStore {
             let passiveLevel = AdaptiveKnowledgePolicy.passiveLevel(
                 forSpacedEncounterCount: entry.spacedEncounterCount
             )
-            if entry.knowledgeLevel < AdaptiveKnowledgePolicy.knownLevel {
+            // Meeting a word is not progress once the learner model decides:
+            // the reading tracker records the lookup as an event instead.
+            if learning == nil, entry.knowledgeLevel < AdaptiveKnowledgePolicy.knownLevel {
                 entry.knowledgeLevel = max(
                     entry.effectiveKnowledgeLevel(at: date),
                     passiveLevel
@@ -570,7 +610,7 @@ final class LearnerProfileStore {
             return
         }
         makeRoomIfNeeded(for: key)
-        var entry = progress(for: key, at: date)
+        var entry = storedProgress(forKey: key, at: date)
         entry.knowledgeLevel =
             AdaptiveKnowledgePolicy.levelAfterUnknownFeedback()
         entry.moreEnglishCount += 1
@@ -581,6 +621,7 @@ final class LearnerProfileStore {
         entry.lastSpacedEncounterAt = nil
         entry.lastContextSignature = nil
         entries[key] = entry
+        learning?.record(LearningEvent(at: LearningTime(date), kind: .unknown, word: key))
         save()
     }
 
@@ -593,7 +634,7 @@ final class LearnerProfileStore {
             return
         }
         makeRoomIfNeeded(for: key)
-        var entry = progress(for: key, at: date)
+        var entry = storedProgress(forKey: key, at: date)
         entry.knowledgeLevel = AdaptiveKnowledgePolicy.levelAfterKnownFeedback(
             currentLevel: entry.effectiveKnowledgeLevel(at: date),
             lastReviewedAt: entry.lastReviewedAt,
@@ -604,6 +645,7 @@ final class LearnerProfileStore {
         entry.lastSeen = date
         entry.lastReviewedAt = date
         entries[key] = entry
+        learning?.record(LearningEvent(at: LearningTime(date), kind: .known, word: key))
         save()
     }
 
@@ -652,7 +694,7 @@ final class LearnerProfileStore {
             return
         }
         makeRoomIfNeeded(for: key)
-        var entry = progress(for: key, at: date)
+        var entry = storedProgress(forKey: key, at: date)
         entry.knowledgeLevel = WordReviewPolicy.levelAfterReview(
             currentLevel: entry.effectiveKnowledgeLevel(at: date),
             remembered: remembered
@@ -669,6 +711,7 @@ final class LearnerProfileStore {
         entry.lastSeen = date
         entry.lastReviewedAt = date
         entries[key] = entry
+        learning?.record(LearningEvent(at: LearningTime(date), kind: .review, word: key, success: remembered))
         save()
     }
 
@@ -687,6 +730,7 @@ final class LearnerProfileStore {
         pendingEncounterSaves = 0
         lastSavedAt = Date.distantPast
         defaults.removeObject(forKey: storageKey)
+        learning?.record(LearningEvent(at: LearningTime(Date()), kind: .reset))
     }
 
     func exportData(at date: Date = Date()) throws -> Data {
@@ -762,6 +806,19 @@ final class LearnerProfileStore {
         }
         pruneToStorageLimit()
         save()
+        // Knowledge in the archive reaches the model under the same rules as
+        // the first move to it.
+        if let learning {
+            let seeds = archive.words.map { imported in
+                LearnerWordProgress(
+                    word: normalizedKey(for: imported.word), knowledgeLevel: imported.knowledgeLevel,
+                    encounterCount: imported.encounterCount, moreEnglishCount: imported.moreEnglishCount,
+                    knownConfirmationCount: imported.knownConfirmationCount, lastSeen: imported.lastSeen,
+                    lastReviewedAt: imported.lastReviewedAt
+                )
+            }
+            learning.recordAll(LegacyImport.events(seeds, now: LearningTime(date)))
+        }
         return LearnerProfileImportSummary(
             importedWordCount: archive.words.count,
             totalWordCount: entries.count

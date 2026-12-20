@@ -135,6 +135,20 @@ met; `vocabulary.json` is still written, so an older version keeps working.
 If the profile folder cannot be opened the app falls back to the Level rules.
 The bridge follows the open line's plan alone (`BridgePresentation`'s `plan`).
 
+**In the Mac app.** `Sources/BabelstaarnetKit/Services/Learning` is the
+same loop in Swift: the event format (read and written exactly as Windows
+does, times included), the profile folder and replay, `ReadingPlan`,
+`ReadingTracker` and `LegacyImport`. `LearnerModel.swift` keeps the per-word
+state and calls the shared C arithmetic (`Shared/BabelPolicy/LearnerModel.c`)
+in the same order as the C# model; `Tests/Shared/learner-model.json` carries
+an event stream written by the C# model with its results, and the Mac checks
+replay it. `LearnerProfileStore` hands its words over once
+(`learning-device/legacy-imported` marks it), then reads levels and review
+dates from the model and records Knew, More English, reviews, imports and
+Reset as events; meeting a word no longer raises it. The overlay asks the open
+line's plan which words stay Danish. The profile lives beside the news data
+(`learning-profile`), not yet in a sync folder.
+
 **Measuring it on real reading.** `ChooseProbe` gives one probe in twenty to a
 word picked at random (met before, not Danish, not looked up in three days),
 marked `Explore` in its event, so the model also hears about words it would not
