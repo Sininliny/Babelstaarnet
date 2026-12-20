@@ -91,6 +91,12 @@ public sealed class LearnerModel : ILearningProjection
     public int Level(string word, DateTimeOffset now)
     {
         if (!words.TryGetValue(word, out var m)) return structural(word) ? 4 : 0;
+        return LevelOf(m, now);
+    }
+
+    /// <see cref="Level"/> for a word with evidence.
+    public static int LevelOf(WordMemory m, DateTimeOffset now)
+    {
         return m.Help(now) switch
         {
             WordHelp.Danish => m.HalfLifeDays >= MasteredHalfLifeDays ? 5 : 4,
@@ -245,10 +251,16 @@ public sealed class LearnerModel : ILearningProjection
     /// is looked up with probability trust × (1 − p) and p is the prior.
     private void LearnAbility(string word, double trust, bool lookedUp)
     {
-        if (rank(word) is not int r || r <= 0 || trust <= 0) return;
-        double p = Sigmoid(Ability - RankSlope * Math.Log(r));
+        if (rank(word) is int r) Ability = AbilityStep(Ability, r, trust, lookedUp);
+    }
+
+    /// <see cref="LearnAbility"/>'s step on its own, for the shared C port.
+    public static double AbilityStep(double ability, int rank, double trust, bool lookedUp)
+    {
+        if (rank <= 0 || trust <= 0) return ability;
+        double p = Sigmoid(ability - RankSlope * Math.Log(rank));
         double gradient = lookedUp ? -p : trust * p * (1 - p) / (1 - trust * (1 - p));
-        Ability += AbilityRate * gradient - AbilityPull * (Ability - StartingAbility);
+        return ability + AbilityRate * gradient - AbilityPull * (ability - StartingAbility);
     }
 
     private bool Watched(string word, DateTimeOffset at) =>

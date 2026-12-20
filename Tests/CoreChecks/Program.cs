@@ -6,6 +6,7 @@ internal static class Program
     public static int Main(string[] arguments)
     {
         if (arguments.Length > 0 && arguments[0] == "--simulate") return ReaderSimulation.Run();
+        if (arguments.Length == 2 && arguments[0] == "--write-learner-fixture") return LearnerFixture.Write(arguments[1]);
         string temporary = Path.Combine(Path.GetTempPath(), "babelstaarnet-core-checks-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(temporary);
         try
@@ -15,6 +16,7 @@ internal static class Program
             checks += LearnerModelChecks.Run();
             checks += LearningLoopChecks.Run();
             checks += ProfileIntegrationChecks.Run(temporary);
+            checks += LearnerFixture.Verify();
             checks += SimulationChecks.Run();
             Console.WriteLine($"Passed {checks} portable core checks.");
             return 0;
