@@ -13,6 +13,7 @@ internal static class Program
             int checks = 0;
             checks += ProfileSyncChecks.Run(temporary);
             checks += LearnerModelChecks.Run();
+            checks += LearningLoopChecks.Run();
             checks += SimulationChecks.Run();
             Console.WriteLine($"Passed {checks} portable core checks.");
             return 0;

@@ -40,12 +40,12 @@ internal static class ReaderSimulation
         foreach (bool withRanks in new[] { true, false })
         {
             Console.WriteLine(withRanks ? "With frequency ranks:" : "Without frequency ranks:");
-            Console.WriteLine("reader                   danish  precision  estimated  worst  learned  day>=20  probes  passed  examples  trust(engaged/lazy/gaveup) relookup trust-rmse");
+            Console.WriteLine("reader                   danish  precision  estimated  worst  learned  day>=20  probes  passed  examples  trust(engaged/lazy/gaveup) relookup trust-rmse margin");
             foreach (var reader in Enum.GetValues<Reader>())
             for (int seed = 7; seed < 7 + seeds; seed++)
             {
                 var r = Simulate(reader, seed, withRanks);
-                Console.WriteLine($"{reader,-24} {r.Danish,6} {r.Precision,10:P0} {r.EstimatedPrecision,10:P0} {r.WorstDailyPrecision,6:P0} {r.Learned,8} {Day(r.DayReached20),8} {r.Probes,7} {r.Passed,7} {r.Examples,9}  {r.EngagedReliability:F2}/{r.LazyReliability:F2}/{r.GaveUpReliability:F2} {r.LookupRate:F2} {r.ProbeTrustError:F3}");
+                Console.WriteLine($"{reader,-24} {r.Danish,6} {r.Precision,10:P0} {r.EstimatedPrecision,10:P0} {r.WorstDailyPrecision,6:P0} {r.Learned,8} {Day(r.DayReached20),8} {r.Probes,7} {r.Passed,7} {r.Examples,9}  {r.EngagedReliability:F2}/{r.LazyReliability:F2}/{r.GaveUpReliability:F2} {r.LookupRate:F2} {r.ProbeTrustError:F3} {r.Margin:F2}");
             }
         }
         return 0;
@@ -61,7 +61,7 @@ internal static class ReaderSimulation
         int Danish, double Precision, int Learned, int DayReached20, double WorstDailyPrecision,
         int Probes, int Passed, int Examples,
         double EngagedReliability, double LazyReliability, double GaveUpReliability, double LookupRate,
-        double EstimatedPrecision, double ProbeTrustError);
+        double EstimatedPrecision, double ProbeTrustError, double Margin);
 
     internal static Result Simulate(Reader reader, int seed) => Simulate(reader, seed, withRanks: true);
 
@@ -117,27 +117,24 @@ internal static class ReaderSimulation
                 bool parked = !givesUp && random.NextDouble() < ParkedShare;
                 double lookup = parked ? 0 : reader switch { Reader.Careful => 0.85, Reader.Lazy => 0.25, _ => givesUp ? 0 : 0.85 };
 
-                var help = sentence.ToDictionary(w => w, w => model.Help(w, at), StringComparer.Ordinal);
                 var hovered = new List<string>();
                 foreach (var w in sentence)
                     if (!knows.Contains(w) && random.NextDouble() < lookup) hovered.Add(w);
 
-                // The bridged line opens with the first hover: English words in
-                // it may teach a little, and one probe candidate stays Danish.
-                string? probe = null;
-                bool explore = false;
-                if (hovered.Count > 0)
-                {
-                    if (model.ChooseProbe(sentence.Where(w => w != hovered[0]).ToArray(), at, random) is { } chosen) (probe, explore) = chosen;
-                    foreach (var w in sentence) if (help[w] == WordHelp.English && !hovered.Contains(w)) SeeMeaning(w, 0.05);
-                }
+                // The bridged line opens with the first lookup and is planned
+                // by the same code the app uses: English words in it may teach
+                // a little, Danish ones and the probe are tests.
+                ReadingPlan? plan = hovered.Count > 0 ? ReadingPlan.Create(model, sentence, hovered[0], at, supported: false, random) : null;
+                if (plan is not null)
+                    foreach (var w in sentence) if (plan.For(w) == PlannedHelp.English && !hovered.Contains(w)) SeeMeaning(w, 0.05);
                 foreach (var w in hovered)
                 {
+                    plan?.Asked(w);
                     Emit(new LearningEvent { At = at, Kind = LearningEventKind.Hover, Word = w });
                     SeeMeaning(w, Learning);
                 }
 
-                int expectedUnknown = sentence.Count(w => help[w] != WordHelp.Danish);
+                int expectedUnknown = sentence.Count(w => model.Help(w, at) != WordHelp.Danish);
                 var features = parked
                     ? new SentenceFeatures { DwellSeconds = 4 + random.NextDouble() * 4, WordCount = sentence.Length, ExpectedUnknown = expectedUnknown, MeanSpeed = 0.02 }
                     : givesUp
@@ -145,14 +142,13 @@ internal static class ReaderSimulation
                     : new SentenceFeatures { DwellSeconds = (reader == Reader.Lazy ? 2 : 5) + random.NextDouble() * 3, WordCount = sentence.Length, ExpectedUnknown = expectedUnknown, HoveredWords = hovered.Count, ForwardShare = 0.8 + random.NextDouble() * 0.15, ExitSpeed = 2 + random.NextDouble() * 3, MeanSpeed = 2 };
                 var skipped = sentence.Where(w => !hovered.Contains(w)).ToArray();
 
-                if (probe is not null && model.ProbeWorthy(features))
+                if (plan?.Outcome(hovered.ToHashSet(StringComparer.Ordinal), at.AddSeconds(features.DwellSeconds), features) is { } outcome)
                 {
                     probes++;
                     double probeTrust = model.Trust(features);
                     trustError += (probeTrust - lookup) * (probeTrust - lookup);
-                    bool ok = !hovered.Contains(probe);
-                    if (ok) passed++;
-                    Emit(new LearningEvent { At = at.AddSeconds(features.DwellSeconds), Kind = LearningEventKind.ProbeOutcome, Word = probe, Success = ok, Features = features, Explore = explore ? true : null });
+                    if (outcome.Success == true) passed++;
+                    Emit(outcome);
                 }
                 Emit(new LearningEvent { At = at.AddSeconds(features.DwellSeconds + 0.1), Kind = LearningEventKind.SentenceSession, Features = features, Skipped = skipped });
             }
@@ -178,7 +174,7 @@ internal static class ReaderSimulation
             b.Predict(b.Features(new SentenceFeatures { DwellSeconds = 6, WordCount = 10, ExpectedUnknown = 3, HoveredWords = 2, ForwardShare = 0.9, ExitSpeed = 3, MeanSpeed = 2 })),
             b.Predict(b.Features(new SentenceFeatures { DwellSeconds = 3, WordCount = 10, ExpectedUnknown = 4, HoveredWords = 0, ForwardShare = 0.9, ExitSpeed = 3, MeanSpeed = 2 })),
             b.Predict(b.Features(new SentenceFeatures { DwellSeconds = 1, WordCount = 10, ExpectedUnknown = 6, HoveredWords = 0, ForwardShare = 0.2, ExitSpeed = 40, MeanSpeed = 20 })), b.Examples == 0 ? 0 : (double)b.ExamplesLookedUp / b.Examples,
-            model.Tally.DanishPrecision ?? -1, probes == 0 ? 0 : Math.Sqrt(trustError / probes));
+            model.Tally.DanishPrecision ?? -1, probes == 0 ? 0 : Math.Sqrt(trustError / probes), model.Calibration.Margin);
     }
 
     private static (int Count, double Precision) Danish(LearnerModel model, HashSet<string> structural, HashSet<string> knows, DateTimeOffset at)

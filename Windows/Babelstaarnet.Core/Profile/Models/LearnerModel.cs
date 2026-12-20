@@ -33,9 +33,14 @@ public sealed class LearnerModel : ILearningProjection
     /// Exploration avoids words looked up this recently: they are known to
     /// need help, and the reader should not be made to ask twice.
     private static readonly TimeSpan ExplorationRest = TimeSpan.FromDays(3);
+    /// A word looked up this recently is never a probe: its meaning was just
+    /// on screen, and short-term memory would pass the probe for it.
+    public static readonly TimeSpan LookupRest = TimeSpan.FromDays(1);
 
     private readonly Dictionary<string, WordMemory> words = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> lastLookup = new(StringComparer.Ordinal);
+    /// When each word was last looked up, kept for the probe rest.
+    private readonly Dictionary<string, DateTimeOffset> lastHover = new(StringComparer.Ordinal);
     /// Per device, since that device's last sentence session: the lookups that
     /// belong to the sentence about to be closed, those of them met for the
     /// first time, and those of words that were in Danish when looked up.
@@ -54,6 +59,9 @@ public sealed class LearnerModel : ILearningProjection
     public double Ability { get; private set; } = StartingAbility;
     /// How the model's calls hold up on evidence it did not pick.
     public ModelTally Tally { get; } = new();
+    /// Keeps confirmations honest: raises the evidence a word needs when the
+    /// Danish words shown are looked up more often than the target allows.
+    public PrecisionCalibration Calibration { get; } = new();
 
     /// <param name="structural">Words the language pack says every reader
     /// knows (articles, pronouns…); they start confirmed.</param>
@@ -67,14 +75,38 @@ public sealed class LearnerModel : ILearningProjection
 
     public void Reset()
     {
-        words.Clear(); lastLookup.Clear(); open.Clear(); Behaviour.Reset();
-        Ability = StartingAbility; Tally.Reset();
+        words.Clear(); lastLookup.Clear(); lastHover.Clear(); open.Clear(); Behaviour.Reset();
+        Ability = StartingAbility; Tally.Reset(); Calibration.Reset();
     }
 
     public WordHelp Help(string word, DateTimeOffset now) =>
         structural(word) && !words.ContainsKey(word) ? WordHelp.Danish
         : words.TryGetValue(word, out var memory) ? memory.Help(now)
         : Prior(word) >= LikelyPrior ? WordHelp.Probe : WordHelp.English;
+
+    /// The word's familiarity on the 0–5 scale the Word Book, news and the
+    /// shared C policy use. It is only a view of the model, never written
+    /// back: 4–5 are words shown in Danish, 3 a probe candidate, 1–2 words
+    /// met and still helped, 0 a word with no evidence.
+    public int Level(string word, DateTimeOffset now)
+    {
+        if (!words.TryGetValue(word, out var m)) return structural(word) ? 4 : 0;
+        return m.Help(now) switch
+        {
+            WordHelp.Danish => m.HalfLifeDays >= MasteredHalfLifeDays ? 5 : 4,
+            WordHelp.Probe => 3,
+            _ => m.HalfLifeDays >= 1 || m.ProbeEvidence > 0 ? 2 : 1,
+        };
+    }
+
+    /// A word whose half-life is at least this long is shown as mastered.
+    public const double MasteredHalfLifeDays = 30;
+
+    /// When a saved word is next due for review: when the chance it is still
+    /// recalled falls to <see cref="WordMemory.DanishThreshold"/>. A word
+    /// with no evidence is due now.
+    public DateTimeOffset ReviewDue(string word, DateTimeOffset now) =>
+        words.TryGetValue(word, out var m) ? m.DueAt(WordMemory.DanishThreshold) ?? now : now;
 
     /// The chance this reader knows the word before any evidence about it,
     /// or null when the language pack does not know how common it is.
@@ -100,7 +132,7 @@ public sealed class LearnerModel : ILearningProjection
         if (random.NextDouble() < ExplorationShare)
         {
             var pool = sentence.Where(w => w.Length > 0 && !structural(w) && words.TryGetValue(w, out var m) && m.Help(now) != WordHelp.Danish
-                && !(lastLookup.TryGetValue(w, out var l) && now - l < ExplorationRest)).Distinct(StringComparer.Ordinal).ToList();
+                && !RecentlyLookedUp(w, now, ExplorationRest)).Distinct(StringComparer.Ordinal).ToList();
             if (pool.Count > 0) return (pool[random.Next(pool.Count)], true);
         }
         // A sentence holds one probe, so spend it where a pass would count
@@ -110,7 +142,7 @@ public sealed class LearnerModel : ILearningProjection
         (bool Counts, double Remaining) bestValue = default;
         foreach (var w in sentence)
         {
-            if (w.Length == 0 || Help(w, now) != WordHelp.Probe) continue;
+            if (w.Length == 0 || Help(w, now) != WordHelp.Probe || RecentlyLookedUp(w, now, LookupRest)) continue;
             var value = ProbeValue(w, now);
             if (best is null || value.Counts && !bestValue.Counts || value.Counts == bestValue.Counts && value.Remaining < bestValue.Remaining - 1e-9)
                 (best, bestValue) = (w, value);
@@ -118,11 +150,17 @@ public sealed class LearnerModel : ILearningProjection
         return best is null ? null : (best, false);
     }
 
+    private bool RecentlyLookedUp(string word, DateTimeOffset now, TimeSpan rest) =>
+        lastHover.TryGetValue(word, out var at) && now - at < rest;
+
+    /// Evidence this word needs from probes before it is confirmed.
+    public double RequiredEvidence(string word) => WordMemory.RequiredEvidence(Prior(word)) * Calibration.Margin;
+
     /// Whether a pass on this word now would count, and how much evidence it
     /// still needs to be confirmed.
     private (bool Counts, double Remaining) ProbeValue(string word, DateTimeOffset now)
     {
-        double required = WordMemory.RequiredEvidence(Prior(word));
+        double required = RequiredEvidence(word);
         return words.TryGetValue(word, out var m) ? (m.PassWouldCount(now), Math.Max(0, required - m.ProbeEvidence)) : (true, required);
     }
 
@@ -139,6 +177,7 @@ public sealed class LearnerModel : ILearningProjection
                     if (Help(w, e.At) == WordHelp.Danish) sentence.WasDanish.Add(w);
                 }
                 Memory(w, e.At).Hovered(e.At);
+                lastHover[w] = e.At;
                 break;
             case LearningEventKind.Known when w is not null:
                 Memory(w, e.At).MarkedKnown(e.At);
@@ -152,7 +191,7 @@ public sealed class LearnerModel : ILearningProjection
             case LearningEventKind.ProbeOutcome when w is not null && e.Success is { } passed:
                 double trust = e.Features is { } pf ? Trust(pf) : DefaultProbeTrust;
                 if (e.Explore == true) Tally.AddExploration(passed, trust);
-                Memory(w, e.At).Probed(passed, e.At, trust, WordMemory.RequiredEvidence(Prior(w)));
+                Memory(w, e.At).Probed(passed, e.At, trust, RequiredEvidence(w));
                 break;
             case LearningEventKind.SentenceSession when e.Features is { } f:
                 open.Remove(e.Device, out var closed);
@@ -165,9 +204,11 @@ public sealed class LearnerModel : ILearningProjection
                 // bridged line is open: how often are they looked up?
                 if (closed.All.Count > 0)
                 {
-                    foreach (var word in closed.WasDanish) Tally.AddDanish(lookedUp: true, reliability);
+                    foreach (var word in closed.WasDanish) { Tally.AddDanish(lookedUp: true, reliability); Calibration.Add(lookedUp: true, reliability); }
                     foreach (var word in e.Skipped ?? [])
-                        if (words.TryGetValue(word, out var m) && !structural(word) && m.Help(e.At) == WordHelp.Danish) Tally.AddDanish(lookedUp: false, reliability);
+                        if (words.TryGetValue(word, out var m) && !structural(word) && m.Help(e.At) == WordHelp.Danish)
+                        { Tally.AddDanish(lookedUp: false, reliability); Calibration.Add(lookedUp: false, reliability); }
+                    Calibration.Update();
                 }
 
                 // Labels: recently needed words met again in this sentence.
@@ -249,4 +290,53 @@ public sealed class ModelTally
     }
 
     public void Reset() { DanishShown = DanishLookedUp = ExplorationPassed = 0; ExplorationProbes = 0; }
+}
+
+/// Watches how often Danish words in opened bridged lines are looked up and
+/// scales the evidence confirmation needs so that the share of Danish words
+/// the reader really knows stays above <see cref="Target"/>. It reacts only to
+/// recent evidence (each observation's weight decays) and moves in small
+/// steps once per sentence, and it is rebuilt from events like everything
+/// else, so every device arrives at the same margin.
+public sealed class PrecisionCalibration
+{
+    /// Share of Danish words that must really be known.
+    public const double Target = 0.9;
+    /// Decay per observation: about the last few hundred Danish words count.
+    private const double Decay = 0.995;
+    /// Weighted observations needed before the margin moves at all.
+    public const double MinimumWeight = 30;
+    public const double MaximumMargin = 2.5;
+
+    private double weight, lookups;
+
+    /// Multiplies the evidence a word needs before it is confirmed.
+    public double Margin { get; private set; } = 1;
+
+    /// Unknown share of the Danish words shown, from recent evidence: an
+    /// unknown word is looked up with chance trust, so lookups divided by
+    /// summed trust. Null until there is enough.
+    public double? UnknownShare => weight < MinimumWeight ? null : lookups / weight;
+
+    public void Add(bool lookedUp, double trust)
+    {
+        if (trust <= 0) return;
+        weight = weight * Decay + trust;
+        lookups = lookups * Decay + (lookedUp ? 1 : 0);
+    }
+
+    /// One step after a sentence: up when even an optimistic reading of the
+    /// recent lookups breaks the target, back down slowly when a cautious
+    /// one clears it with room to spare.
+    public void Update()
+    {
+        if (weight < MinimumWeight) return;
+        // A rough one-sigma Poisson band on the lookup count.
+        double optimistic = Math.Max(0, lookups - Math.Sqrt(lookups)) / weight;
+        double cautious = (lookups + 1 + Math.Sqrt(lookups + 1)) / weight;
+        if (optimistic > 1 - Target) Margin = Math.Min(MaximumMargin, Margin * 1.02);
+        else if (cautious < (1 - Target) / 2) Margin = Math.Max(1, Margin / 1.005);
+    }
+
+    public void Reset() { weight = lookups = 0; Margin = 1; }
 }

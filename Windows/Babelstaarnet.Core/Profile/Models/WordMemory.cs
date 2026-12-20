@@ -91,6 +91,11 @@ public sealed class WordMemory
         return Math.Pow(2, -days / HalfLifeDays);
     }
 
+    /// When the chance of recall falls to <paramref name="recall"/>, or null
+    /// when there is no evidence yet.
+    public DateTimeOffset? DueAt(double recall) =>
+        LastEvidence is { } last ? last.AddDays(HalfLifeDays * Math.Log2(1 / Math.Clamp(recall, 0.01, 0.999))) : null;
+
     public WordHelp Help(DateTimeOffset now)
     {
         double p = Recall(now);
