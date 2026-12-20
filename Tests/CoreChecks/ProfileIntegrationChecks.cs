@@ -26,9 +26,15 @@ internal static class ProfileIntegrationChecks
         var second = LearningProfile.Open(shared, localB, "second", now);
         Check(second.DeviceId != first.DeviceId && second.Model.Help("hus", now) == WordHelp.Danish, "A second device rebuilds the model from the shared folder.");
         second.Record(new LearningEvent { At = now.AddSeconds(1), Kind = LearningEventKind.Unknown, Word = "kat" });
-        Check(first.Sync() && first.EventCount == 2 && !first.Sync(), "Sync applies another device's events once.");
+        // Recording stays off the folder: it applies its own event without
+        // picking up the other device's, which only Sync brings in.
+        first.Record(new LearningEvent { At = now.AddSeconds(2), Kind = LearningEventKind.Hover, Word = "hus" });
+        Check(first.EventCount == 2, "Recording does not walk the shared folder.");
+        Check(first.Sync() && first.EventCount == 3 && !first.Sync(), "Sync applies another device's events once, and never this device's own again.");
         var reopened = LearningProfile.Open(shared, localA, "first", now);
-        Check(reopened.DeviceId == first.DeviceId && reopened.EventCount == 2, "Reopening keeps the device id and every event.");
+        Check(reopened.DeviceId == first.DeviceId && reopened.EventCount == 3, "Reopening keeps the device id and every event.");
+        reopened.Record(new LearningEvent { At = now.AddSeconds(4), Kind = LearningEventKind.Known, Word = "kat" });
+        Check(LearningProfile.Open(shared, localB, "second", now).EventCount == 4 && !reopened.Sync(), "A reopened device continues its sequence without rereading its own events.");
 
         // The reading tracker turns a line into a lookup, an outcome and a session.
         var reading = LearningProfile.Open(Path.Combine(root, "shared-3"), localA, "first", now);

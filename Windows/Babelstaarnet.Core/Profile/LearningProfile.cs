@@ -7,6 +7,10 @@ namespace Babelstaarnet.Core.Profile;
 /// every device's events. All writes go through <see cref="Record"/>, and all
 /// reads of the folder through <see cref="Sync"/>, so an event is applied
 /// exactly once whichever device wrote it.
+///
+/// Recording is on the reading path (every first lookup in a line), so it
+/// applies its own event in memory and never walks the folder: other devices'
+/// events arrive through <see cref="Sync"/>, which the app runs on a timer.
 public sealed class LearningProfile
 {
     private readonly ProfileFolder folder;
@@ -49,8 +53,13 @@ public sealed class LearningProfile
     {
         if (ReadOnly) return null;
         LearningEvent written;
-        lock (gate) written = writer.Append(draft);
-        Sync();
+        lock (gate)
+        {
+            written = writer.Append(draft, out string file, out long start, out long end);
+            if (!reader.AcceptOwn(written, file, start, end)) return written;
+            replay.Add([written]);
+        }
+        Changed?.Invoke();
         return written;
     }
 
@@ -58,8 +67,19 @@ public sealed class LearningProfile
     public void RecordAll(IEnumerable<LearningEvent> drafts)
     {
         if (ReadOnly) return;
-        lock (gate) foreach (var draft in drafts) writer.Append(draft);
-        Sync();
+        var fresh = new List<LearningEvent>();
+        lock (gate)
+        {
+            foreach (var draft in drafts)
+            {
+                var written = writer.Append(draft, out string file, out long start, out long end);
+                if (reader.AcceptOwn(written, file, start, end)) fresh.Add(written);
+            }
+            if (fresh.Count == 0) return;
+            fresh.Sort(LearningEventOrder.Instance);
+            replay.Add(fresh);
+        }
+        Changed?.Invoke();
     }
 
     /// Reads events that arrived from any device (this one included) and
