@@ -56,7 +56,7 @@ internal sealed class ReaderUiModel
     public ReaderUiModel(ReaderPreferences preferences, VocabularyStore vocabulary, string? preferencesPath = null) { Preferences = preferences; ActiveLanguages = preferences.LanguagePair; VoiceName = ActiveLanguages.Source.Id == "da" ? "Danish neural · offline" : "Windows " + ActiveLanguages.Source.Name + " · offline"; Vocabulary = vocabulary; this.preferencesPath = preferencesPath; }
     public void Notify() => Changed?.Invoke();
     public void Commit() { Preferences.Save(preferencesPath); Apply(); Notify(); }
-    public int DueCount => System.Linq.Enumerable.Count(Vocabulary.Saved, e => e.DueAt <= DateTimeOffset.Now);
+    public int DueCount => System.Linq.Enumerable.Count(Vocabulary.Saved, e => Vocabulary.DueAt(e) <= DateTimeOffset.Now);
     public string BookTitle
     {
         get { int count = System.Linq.Enumerable.Count(Vocabulary.Saved); return count == 0 ? "Word Book" : $"Word Book ({count}" + (DueCount > 0 ? $" · {DueCount} to review)" : ")"); }

@@ -14,6 +14,7 @@ internal static class Program
             checks += ProfileSyncChecks.Run(temporary);
             checks += LearnerModelChecks.Run();
             checks += LearningLoopChecks.Run();
+            checks += ProfileIntegrationChecks.Run(temporary);
             checks += SimulationChecks.Run();
             Console.WriteLine($"Passed {checks} portable core checks.");
             return 0;

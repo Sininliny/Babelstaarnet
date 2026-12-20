@@ -56,6 +56,7 @@ internal static class Program
             CaptureVisibilityChecks();
             VocabularyChecks(temporary);
             checks += ParityChecks.Run(temporary);
+            checks += LearningProfileChecks.Run(temporary);
             checks += ReadingParityChecks.Run(temporary);
             checks += await SharedPolicyChecks.RunAsync(temporary);
             checks += NativeExperienceChecks.Run(temporary);

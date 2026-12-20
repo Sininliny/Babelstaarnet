@@ -1,3 +1,5 @@
+using Babelstaarnet.Core.Profile;
+using Babelstaarnet.Core.Profile.Models;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -59,9 +61,15 @@ public sealed class VocabularyStore
     public const int MaximumEntries = 100_000;
     public const int MaximumSavedEntries = 5000;
     public event Action? Changed;
+    /// The event-based learner model, once attached: from then on it alone
+    /// decides what the reader knows, Levels shown are its view, and Knew,
+    /// reviews, saves and resets are recorded as events. Without it the store
+    /// keeps its original Level behaviour.
+    private LearningProfile? profile;
+    public LearningProfile? Profile => profile;
     public IEnumerable<VocabularyEntry> Saved => words.Values.Where(w => w.Saved).OrderByDescending(w => w.SavedAt);
     public int TrackedCount => words.Values.Count(w => w.Tracked);
-    public int FamiliarCount => words.Values.Count(w => w.Tracked && w.EffectiveLevel(DateTimeOffset.Now) >= 4);
+    public int FamiliarCount => words.Values.Count(w => w.Tracked && EffectiveLevel(w.Key) >= 4);
     public VocabularyStore(string path, ReadingLanguagePair? languages = null)
     {
         this.languages = languages ?? LanguageCatalog.Pair();
@@ -83,10 +91,12 @@ public sealed class VocabularyStore
     public IEnumerable<string> RecentLearningUnits(DateTimeOffset now) => words.Values.Where(e =>
         (e.Saved && now - e.SavedAt <= TimeSpan.FromDays(14)) ||
         (e.ReviewedAt is { } reviewed && now - reviewed <= TimeSpan.FromDays(14))).Select(e => e.Key).Take(200);
-    public bool LeaveInDanish(string key) => EffectiveLevel(key) >= 3;
+    public bool LeaveInDanish(string key) => profile is { } p
+        ? p.Model.Help(ReadingPolicy.Key(key), DateTimeOffset.Now) == WordHelp.Danish : EffectiveLevel(key) >= 3;
     public int EffectiveLevel(string key)
     {
         key = ReadingPolicy.Key(key);
+        if (profile is { } p) return p.Model.Level(key, DateTimeOffset.Now);
         if (words.TryGetValue(key, out var entry) && entry.Tracked) return entry.EffectiveLevel(DateTimeOffset.Now);
         int prior = languages.StructuralWords.Contains(key) ? 4 : 0;
         return lemmas.TryGetValue(key, out var lemma) && words.TryGetValue(lemma, out var progress) && progress.Tracked
@@ -109,7 +119,9 @@ public sealed class VocabularyStore
         if (entry.LastEncounterAt is not { } last || now - last >= TimeSpan.FromHours(20) && (context != entry.LastContext || now - last >= TimeSpan.FromDays(7)))
         {
             entry.SpacedEncounters++; entry.LastEncounterAt = now; entry.LastContext = context;
-            if (entry.Level < 4) entry.Level = Math.Max(entry.EffectiveLevel(now), entry.SpacedEncounters switch { <= 1 => 0, <= 3 => 1, <= 6 => 2, _ => 3 });
+            // Meeting a word is not progress once the learner model decides:
+            // the reading tracker records the lookup as an event instead.
+            if (profile is null && entry.Level < 4) entry.Level = Math.Max(entry.EffectiveLevel(now), entry.SpacedEncounters switch { <= 1 => 0, <= 3 => 1, <= 6 => 2, _ => 3 });
         }
         pendingEncounters++;
         if (pendingEncounters >= 12 || now - lastSaved >= TimeSpan.FromSeconds(8)) Persist(defer: true); else Changed?.Invoke();
@@ -122,6 +134,7 @@ public sealed class VocabularyStore
         if (!string.IsNullOrWhiteSpace(meaning) && !string.Equals(meaning, word, StringComparison.OrdinalIgnoreCase)) entry.Meaning = meaning.Trim();
         if (!string.IsNullOrWhiteSpace(sentence)) { string compact = System.Text.RegularExpressions.Regex.Replace(sentence.Trim(), @"\s+", " "); entry.Sentence = compact[..Math.Min(compact.Length, 400)]; }
         foreach (var old in Saved.Skip(MaximumSavedEntries).ToArray()) old.Saved = false;
+        profile?.Record(new LearningEvent { At = now, Kind = LearningEventKind.Saved, Word = entry.Key });
         Persist();
     }
     public void SetMeaning(string key, string meaning)
@@ -137,6 +150,7 @@ public sealed class VocabularyStore
         entry.Level = known ? current < 4 ? 4 : current >= 5 || entry.ReviewedAt is null || now - entry.ReviewedAt >= TimeSpan.FromHours(20) ? 5 : 4 : 0;
         if (known) entry.KnownConfirmationCount++; else { entry.MoreEnglishCount++; ClearSpaced(entry); }
         entry.LastEvidenceKind = SharedPolicy.bp_evidence(known ? 2 : 1, known ? 1 : 0, 0);
+        profile?.Record(new LearningEvent { At = now, Kind = known ? LearningEventKind.Known : LearningEventKind.Unknown, Word = entry.Key });
         entry.Tracked = true; entry.LastSeen = now; entry.ReviewedAt = now; Persist();
     }
     public void Review(string key, bool remembered, DateTimeOffset now)
@@ -145,6 +159,7 @@ public sealed class VocabularyStore
         entry.Level = remembered ? Math.Min(entry.EffectiveLevel(now) + 1, 5) : 0;
         if (remembered) entry.KnownConfirmationCount++; else { entry.MoreEnglishCount++; ClearSpaced(entry); }
         entry.LastEvidenceKind = SharedPolicy.bp_evidence(2, remembered ? 1 : 0, 0);
+        profile?.Record(new LearningEvent { At = now, Kind = LearningEventKind.Review, Word = entry.Key, Success = remembered });
         entry.Tracked = true; entry.LastSeen = now; entry.ReviewedAt = now; Persist();
     }
     private static void ClearSpaced(VocabularyEntry e) { e.SpacedEncounters = 0; e.LastEncounterAt = null; e.LastContext = ""; }
@@ -154,6 +169,7 @@ public sealed class VocabularyStore
         foreach (var key in words.Where(p => !p.Value.Saved).Select(p => p.Key).ToArray()) words.Remove(key);
         foreach (var entry in words.Values)
         { entry.Tracked = false; entry.Level = languages.StructuralWords.Contains(entry.Key) ? 4 : 0; entry.ReviewedAt = null; entry.LastEvidenceKind = null; entry.EncounterCount = entry.MoreEnglishCount = entry.KnownConfirmationCount = 0; ClearSpaced(entry); }
+        profile?.Record(new LearningEvent { At = DateTimeOffset.Now, Kind = LearningEventKind.Reset });
         Persist();
     }
     private VocabularyEntry? Get(string word)
@@ -203,7 +219,7 @@ public sealed class VocabularyStore
     {
         var archive = new LearningArchive { SourceLanguage = languages.Source.Id, ExportedAt = now, Words = words.Values.Where(e => e.Tracked).OrderBy(e => e.Word).Select(e => new LearningWord
         {
-            Word = ReadingPolicy.Words().Match(e.Word).Value.ToLowerInvariant().Normalize(), KnowledgeLevel = e.Level, Familiarity = e.Level / 5.0,
+            Word = ReadingPolicy.Words().Match(e.Word).Value.ToLowerInvariant().Normalize(), KnowledgeLevel = profile is null ? e.Level : EffectiveLevel(e.Key), Familiarity = (profile is null ? e.Level : EffectiveLevel(e.Key)) / 5.0,
             EncounterCount = e.EncounterCount, MoreEnglishCount = e.MoreEnglishCount, KnownConfirmationCount = e.KnownConfirmationCount,
             LastEvidenceKind = e.LastEvidenceKind,
             SpacedEncounterCount = e.SpacedEncounters, LastSeen = e.LastSeen == default ? e.ReviewedAt ?? e.LastEncounterAt ?? now : e.LastSeen,
@@ -240,8 +256,41 @@ public sealed class VocabularyStore
             if (target.LastEncounterAt is null || incoming.LastSpacedEncounterAt > target.LastEncounterAt)
             { target.LastEncounterAt = incoming.LastSpacedEncounterAt; target.LastContext = incoming.LastContextSignature ?? ""; }
         }
+        // The model learns only from events: what the archive confirmed
+        // becomes seed events, under the same rules as the first move.
+        if (profile is not null)
+            profile.RecordAll(LegacyImport.Events(archive.Words.Select(w => new VocabularyEntry
+            {
+                Key = ReadingPolicy.Key(w.Word), Word = w.Word, Level = Math.Clamp(w.Level, 0, 5), Tracked = true,
+                KnownConfirmationCount = w.KnownConfirmationCount, MoreEnglishCount = w.MoreEnglishCount, ReviewedAt = w.LastReviewedAt, LastSeen = w.LastSeen,
+            }), now));
         Persist(); return archive.Words.Length;
     }
+
+    /// Hands knowledge to the learner model. The first time on this device the
+    /// existing vocabulary is carried over as seed events (see
+    /// <see cref="LegacyImport"/>); <paramref name="marker"/> records that it
+    /// happened, in local state outside any sync folder.
+    public void AttachProfile(LearningProfile learning, string marker, DateTimeOffset now)
+    {
+        profile = learning;
+        if (!File.Exists(marker))
+        {
+            learning.RecordAll(LegacyImport.Events(words.Values.Select(e => e.Snapshot()), now));
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(marker))!);
+            File.WriteAllText(marker, now.ToString("O"));
+        }
+        learning.Changed += () => Changed?.Invoke();
+        Changed?.Invoke();
+    }
+
+    /// When a saved word is next due for review.
+    public DateTimeOffset DueAt(VocabularyEntry entry) =>
+        profile is { } p ? p.Model.ReviewDue(entry.Key, DateTimeOffset.Now) : entry.DueAt;
+
+    /// The familiarity label shown in the Word Book.
+    public string Familiarity(VocabularyEntry entry) => profile is null ? entry.Familiarity : EffectiveLevel(entry.Key) switch
+    { 0 => "New word", 1 or 2 => "Learning", 3 or 4 => "Probably understood", _ => "Well established" };
 }
 public sealed class LearningArchive
 {

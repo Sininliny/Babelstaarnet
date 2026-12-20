@@ -119,6 +119,22 @@ the code that ships. Its invariants, each checked in
   device: Knew and remembered reviews carry over, saved words stay saved, and
   Levels reached by meeting words carry nothing.
 
+**In the Windows app.** `LearningProfile` holds the profile folder
+(`learning-profile` beside the vocabulary; the device id and the one-time
+import marker live in `learning-device`, which a sync service should not
+share) and is the only writer: every event goes through `Record`, and
+`Sync` (every 30 seconds and after each write) applies new events from any
+device exactly once. `ReadingTracker` follows the hover loop: settling on a
+word in a new line closes the previous line (probe outcome, then the sentence
+session with every word not looked up) and makes the new line's plan; each
+first lookup in a line is a `Hover`. Lines also close when reading pauses or
+is turned off. With a profile attached, `VocabularyStore` reads familiarity,
+"leave in Danish" and review dates from the model, records Knew, More English,
+reviews, saves and Reset as events, and stops raising Levels when words are
+met; `vocabulary.json` is still written, so an older version keeps working.
+If the profile folder cannot be opened the app falls back to the Level rules.
+The bridge follows the open line's plan alone (`BridgePresentation`'s `plan`).
+
 **Measuring it on real reading.** `ChooseProbe` gives one probe in twenty to a
 word picked at random (met before, not Danish, not looked up in three days),
 marked `Explore` in its event, so the model also hears about words it would not

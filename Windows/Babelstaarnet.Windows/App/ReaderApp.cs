@@ -1,3 +1,4 @@
+using Babelstaarnet.Core.Profile;
 using Babelstaarnet.Core;
 using Microsoft.Win32;
 using System;
@@ -25,6 +26,8 @@ internal sealed class ReaderApp : Application
     private readonly ScreenReader screen;
     private readonly ContextualGlossClient contextual;
     private VocabularyStore vocabulary = null!;
+    private ReadingTracker? tracker;
+    private readonly DispatcherTimer profileTimer = new() { Interval = TimeSpan.FromSeconds(30) };
     private ReaderUiModel model = null!;
     private HotKeyService? hotkeys;
     private OverlayWindow overlay = null!;
@@ -129,6 +132,7 @@ internal sealed class ReaderApp : Application
         vocabulary.Changed += () => { session?.InvalidateProjection(); if (popup?.IsVisible == true || settings?.IsVisible == true) UpdateTray(); };
         session = new HoverSession(word => translator.TryGetCached(word, out var meaning) ? meaning : null, translator.TranslateAsync, vocabulary.IsKnown, languages);
         session.LearnedBefore = vocabulary.LearningCandidate;
+        AttachLearningProfile();
         session.PreviousMeaning = vocabulary.SavedMeaning;
         session.KnowledgeLevel = vocabulary.EffectiveLevel;
         session.LemmaFound += (word, lemma) => vocabulary.RecordLemma(word, lemma);
@@ -136,7 +140,7 @@ internal sealed class ReaderApp : Application
         contextual.Changed += () => Dispatcher.BeginInvoke(new Action(() => { if (!shuttingDown) { model.ContextMessage = contextual.LastFailure; UpdateTray(); } }));
         session.Changed += Present; session.ReadAloud += ScheduleSpeech; session.Failed += ReadingFailed;
         overlay = new OverlayWindow(); overlay.Known += () => Feedback(true); overlay.Unknown += () => Feedback(false); overlay.Pin += TogglePin;
-        overlay.SentenceMeaningRequested += () => _ = session.ToggleSentenceMeaningAsync();
+        overlay.SentenceMeaningRequested += SentenceMeaning;
         overlay.Listen += () => { if (current is not null) Speak(current.Word.Text); };
         tray = new Forms.NotifyIcon { Text = "Babelstårnet · inactive", Icon = icons.Tray(false), Visible = true };
         trayMenu = new TrayMenu(model, () => Dispatcher.BeginInvoke(new Action(() => Ui.Try(ShowTray)))); tray.ContextMenuStrip = trayMenu;
@@ -173,7 +177,7 @@ internal sealed class ReaderApp : Application
         try
         {
             hotkeys = new HotKeyService();
-            hotkeys.Pressed += id => Ui.Try(() => { switch (id) { case 1: Toggle(); break; case 2: Feedback(true); break; case 3: Feedback(false); break; case 4: TogglePin(); break; case 5: _ = session.ToggleSentenceMeaningAsync(); break; } });
+            hotkeys.Pressed += id => Ui.Try(() => { switch (id) { case 1: Toggle(); break; case 2: Feedback(true); break; case 3: Feedback(false); break; case 4: TogglePin(); break; case 5: SentenceMeaning(); break; } });
             hotkeys.Configure(preferences.Shortcuts);
         }
         catch (Exception error) { model.ShortcutMessage = error.Message + " Use the tray menu or choose another shortcut in Settings."; }
@@ -202,7 +206,7 @@ internal sealed class ReaderApp : Application
     {
         if (model.Installing) return;
         if (!active && (!translator.IsInstalled || !screen.IsAvailable)) { ShowSettings(); return; }
-        active = !active; model.Failure = null; CancelPending(); ClearBubble(); previous = lastScanPoint = null; frozenPages.Clear(); idle = false; captureFailures = 0;
+        active = !active; model.Failure = null; Learn(t => t.Close(DateTimeOffset.UtcNow)); if (active) Learn(t => t.ResetSession()); CancelPending(); ClearBubble(); previous = lastScanPoint = null; frozenPages.Clear(); idle = false; captureFailures = 0;
         session.ResetLearningSession();
         if (active) news.CancelGeneration();
         timer.Interval = TimeSpan.FromMilliseconds(35); timer.IsEnabled = active;
@@ -285,6 +289,35 @@ internal sealed class ReaderApp : Application
     }
     private void CancelPending() => pending?.Cancel();
     private void CancelSpeech() { delayedSpeech?.Cancel(); delayedSpeech = null; speech.Stop(); }
+    private void AttachLearningProfile()
+    {
+        // The learner model decides what stays Danish. If its folder cannot
+        // be opened the app keeps the older level rules rather than failing.
+        try
+        {
+            string shared = Path.Combine(languages.ProfileDirectory(AppPaths.DataDirectory), "learning-profile");
+            string local = Path.Combine(languages.ProfileDirectory(AppPaths.DataDirectory), "learning-device");
+            var profile = LearningProfile.Open(shared, local, Environment.MachineName, DateTimeOffset.UtcNow, key => languages.StructuralWords.Contains(key));
+            vocabulary.AttachProfile(profile, Path.Combine(local, "legacy-imported"), DateTimeOffset.UtcNow);
+            var reading = new ReadingTracker(profile, () => preferences.SupportedReading);
+            tracker = reading;
+            session.Plan = key => reading.Plan?.For(key);
+            profileTimer.Tick += (_, _) => { try { profile.Sync(); } catch (IOException) { } catch (UnauthorizedAccessException) { } };
+            profileTimer.Start();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidDataException) { tracker = null; }
+    }
+    // A sync service holding the profile folder must not stop reading.
+    private void Learn(Action<ReadingTracker> step)
+    {
+        if (tracker is null) return;
+        try { step(tracker); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+    private void SentenceMeaning()
+    {
+        if (!session.SentenceHelp) Learn(t => t.SentenceHelp(DateTimeOffset.UtcNow));
+        _ = session.ToggleSentenceMeaningAsync();
+    }
     private void ClearBubble()
     {
         pinned = false; saveMeaningWhenReady = false; session.Clear(); CancelSpeech(); overlay.Hide(); hotkeys?.EnableFeedback(false);
@@ -299,10 +332,11 @@ internal sealed class ReaderApp : Application
         if (!active) return;
         bool shouldIdle = preferences.FollowScreenChanges && preferences.PowerSaving && NativeMethods.InputIdle >= TimeSpan.FromSeconds(5);
         timer.Interval = shouldIdle ? TimeSpan.FromMilliseconds(250) : TimeSpan.FromMilliseconds(35);
-        if (idle != shouldIdle) { idle = shouldIdle; if (!idle) { news.CancelGeneration(); lastScanPoint = null; lastScan = default; } UpdateTray(); }
+        if (idle != shouldIdle) { idle = shouldIdle; if (idle) Learn(t => t.Close(DateTimeOffset.UtcNow)); if (!idle) { news.CancelGeneration(); lastScanPoint = null; lastScan = default; } UpdateTray(); }
         if (idle || pinned || Holding || NativeMethods.IsOwnForegroundWindow() || !NativeMethods.GetCursorPos(out var position)) return;
         var pointer = new PixelPoint(position.X, position.Y); if (overlay.Contains(pointer)) return;
         var now = DateTimeOffset.UtcNow;
+        Learn(t => t.Move(pointer.X, pointer.Y, now));
         if (previous is not { } oldPointer || HoverScanPolicy.Moved(pointer, oldPointer))
         {
             previous = pointer; settledSince = now;
@@ -327,7 +361,9 @@ internal sealed class ReaderApp : Application
             hit = SentenceWindow.Around(ReadingContext.Assemble(hit, lines));
             if (current?.Word != hit.Word || current.Line.Text != hit.Line.Text || current.FocusOccurrence != hit.FocusOccurrence)
             {
-                focusSettled = settledSince; cardTimed = meaningTimed = false; _ = session.FocusAsync(hit);
+                focusSettled = settledSince; cardTimed = meaningTimed = false;
+                Learn(t => t.Focus(hit.Line.Text, ReadingPolicy.Units(hit.Line.Text).Select(m => ReadingPolicy.Key(m.Value)).ToArray(), ReadingPolicy.Key(hit.Word.Text), hit.Word.Bounds.Height, DateTimeOffset.UtcNow));
+                _ = session.FocusAsync(hit);
                 _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => Ui.Try(() => vocabulary.Observe(hit.Word.Text, hit.Line.Text, DateTimeOffset.Now))));
             }
         }
@@ -506,6 +542,7 @@ internal sealed class ReaderApp : Application
     protected override void OnExit(ExitEventArgs e)
     {
         shuttingDown = true; packages.Dispose(); timer.Stop(); newsTimer.Stop(); newsPopup?.Close(); trayMenu?.Dispose(); news.Dispose(); CancelPending(); CancelSpeech(); SystemEvents.UserPreferenceChanged -= ThemeChanged;
+        profileTimer.Stop(); Learn(t => t.Close(DateTimeOffset.UtcNow));
         hotkeys?.Dispose(); session.Dispose(); overlay.Dispose(); translator.Dispose(); speech.Dispose(); contextual.Dispose(); vocabulary.Flush();
         if (tray is not null) { tray.Visible = false; tray.Dispose(); } icons.Dispose(); base.OnExit(e);
     }

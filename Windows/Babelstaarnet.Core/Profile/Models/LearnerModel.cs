@@ -179,6 +179,12 @@ public sealed class LearnerModel : ILearningProjection
                 Memory(w, e.At).Hovered(e.At);
                 lastHover[w] = e.At;
                 break;
+            case LearningEventKind.Reset:
+                // Progress starts again; how this reader uses the pointer was
+                // learnt from behaviour, not from word knowledge, and stays.
+                words.Clear(); lastLookup.Clear(); lastHover.Clear(); open.Clear();
+                Ability = StartingAbility; Calibration.Reset();
+                break;
             case LearningEventKind.Known when w is not null:
                 Memory(w, e.At).MarkedKnown(e.At);
                 break;

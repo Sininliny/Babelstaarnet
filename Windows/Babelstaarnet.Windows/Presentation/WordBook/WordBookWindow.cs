@@ -97,12 +97,12 @@ internal sealed class WordBookPanel : Grid
     {
         if (review is not null) return;
         var all = store.Saved.ToArray(); string query = search.Text.Trim();
-        var entries = all.Where(e => (filter == "All" || (filter == "Known") == (e.EffectiveLevel(DateTimeOffset.Now) >= 3)) &&
+        var entries = all.Where(e => (filter == "All" || (filter == "Known") == (store.EffectiveLevel(e.Key) >= 3)) &&
             (e.Word.Contains(query, StringComparison.OrdinalIgnoreCase) || e.Meaning.Contains(query, StringComparison.OrdinalIgnoreCase) || e.Sentence.Contains(query, StringComparison.OrdinalIgnoreCase))).ToArray();
         string? selectedKey = (list.SelectedItem as BookRow)?.Entry.Key;
         list.ItemsSource = entries.Select(e => new BookRow(e, this)).ToArray();
         if (selectedKey is not null) list.SelectedItem = list.Items.Cast<BookRow>().FirstOrDefault(row => row.Entry.Key == selectedKey);
-        count.Text = all.Length + (all.Length == 1 ? " word" : " words"); int due = all.Count(e => e.DueAt <= DateTimeOffset.Now);
+        count.Text = all.Length + (all.Length == 1 ? " word" : " words"); int due = all.Count(e => store.DueAt(e) <= DateTimeOffset.Now);
         reviewButton.Content = due > 0 ? $"Review ({due})" : "Review"; reviewButton.IsEnabled = due > 0;
         foreach (var button in filters) { button.Background = (string)button.Content == filter ? Ui.AccentSoft : Ui.Surface; button.Foreground = (string)button.Content == filter ? Ui.Accent : Ui.Ink; }
         empty.Visibility = entries.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -120,8 +120,8 @@ internal sealed class WordBookPanel : Grid
         if (!string.IsNullOrEmpty(entry.Lemma) && !entry.Lemma.Equals(entry.Word, StringComparison.OrdinalIgnoreCase)) { var lemma = Ui.Text(entry.Lemma, 12); lemma.Foreground = Ui.Muted; lemma.Margin = new Thickness(0, 4, 0, 0); detail.Children.Add(lemma); }
         if (entry.Sentence.Length > 0) { var sentence = Ui.Text(entry.Sentence, 11); sentence.MaxHeight = 32; sentence.TextTrimming = TextTrimming.CharacterEllipsis; sentence.Foreground = Ui.Muted; sentence.Margin = new Thickness(0, 6, 12, 0); detail.Children.Add(sentence); } grid.Children.Add(detail);
         var metadata = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right };
-        var badge = Ui.Text(entry.Familiarity, 10); badge.Margin = new Thickness(7, 3, 7, 3);
-        metadata.Children.Add(new Border { Background = entry.EffectiveLevel(DateTimeOffset.Now) >= 3 ? Ui.AccentSoft : Ui.Paper, CornerRadius = new CornerRadius(8), Child = badge });
+        var badge = Ui.Text(store.Familiarity(entry), 10); badge.Margin = new Thickness(7, 3, 7, 3);
+        metadata.Children.Add(new Border { Background = store.EffectiveLevel(entry.Key) >= 3 ? Ui.AccentSoft : Ui.Paper, CornerRadius = new CornerRadius(8), Child = badge });
         var bottom = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 5, 0, 0) };
         var due = Ui.Text(DueLabel(entry), 10); due.Foreground = Ui.Muted; due.Margin = new Thickness(0, 4, 8, 0); bottom.Children.Add(due);
         var speaker = SmallButton("Listen", () => speak(entry.Word)); speaker.Content = Ui.Icon("speaker", Ui.Muted, 13); speaker.ToolTip = "Say it"; speaker.Padding = new Thickness(5); speaker.MinHeight = 23; bottom.Children.Add(speaker); metadata.Children.Add(bottom);
@@ -129,8 +129,8 @@ internal sealed class WordBookPanel : Grid
         return new Border { Child = grid, BorderBrush = Ui.Stroke, BorderThickness = new Thickness(0, 0, 0, .5), Background = Ui.Surface };
     }
 
-    private static string DueLabel(VocabularyEntry entry)
-    { var span = entry.DueAt - DateTimeOffset.Now; return span <= TimeSpan.Zero ? "Ready to review" : span.TotalDays >= 1 ? $"In {(int)Math.Ceiling(span.TotalDays)} days" : span.TotalHours >= 1 ? $"In {(int)Math.Ceiling(span.TotalHours)} hours" : "Later today"; }
+    private string DueLabel(VocabularyEntry entry)
+    { var span = store.DueAt(entry) - DateTimeOffset.Now; return span <= TimeSpan.Zero ? "Ready to review" : span.TotalDays >= 1 ? $"In {(int)Math.Ceiling(span.TotalDays)} days" : span.TotalHours >= 1 ? $"In {(int)Math.Ceiling(span.TotalHours)} hours" : "Later today"; }
     private void Export()
     {
         var dialog = new Microsoft.Win32.SaveFileDialog { FileName = "Babelstaarnet-words.csv", Filter = "CSV files|*.csv" };
@@ -138,7 +138,7 @@ internal sealed class WordBookPanel : Grid
     }
     internal void BeginReview()
     {
-        review = new WordReviewSession(store.Saved.Where(e => e.DueAt <= DateTimeOffset.Now).OrderBy(e => e.DueAt)); ShowReview();
+        review = new WordReviewSession(store.Saved.Where(e => store.DueAt(e) <= DateTimeOffset.Now).OrderBy(store.DueAt)); ShowReview();
         SpeakReviewWord();
     }
     private void SpeakReviewWord() { if (preferences.ReadAloud && review?.Current is { } entry) speak(entry.Word); }
