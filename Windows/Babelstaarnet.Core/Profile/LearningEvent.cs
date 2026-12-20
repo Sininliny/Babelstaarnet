@@ -27,6 +27,9 @@ public enum LearningEventKind
     /// The reader asked for the whole sentence's meaning. Recorded only: it
     /// says the sentence needed help, not that any word in it is unknown.
     SentenceHelp = 8,
+    /// The reader reset their learning progress. Word knowledge recorded
+    /// before it no longer counts; the reader's pointer habits still do.
+    Reset = 9,
 }
 
 public sealed record LearningEvent

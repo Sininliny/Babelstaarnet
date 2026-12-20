@@ -1,3 +1,4 @@
+using Babelstaarnet.Core.Profile;
 using Babelstaarnet.Core;
 using System;
 using System.Collections.Generic;
@@ -34,6 +35,9 @@ internal sealed class HoverSession : IDisposable
     public bool SentenceHelp { get; private set; }
     public bool SupportedReading { get; set; }
     public Func<string, bool>? LearnedBefore { get; set; }
+    /// The learner model's plan for the focused line. When it answers, it
+    /// alone decides which words stay Danish; null keeps the level rules.
+    public Func<string, PlannedHelp?>? Plan { get; set; }
     public bool Loading => Current is not null && Meaning.Length == 0;
     public string Bridge => string.Join(' ', Tokens.Select(t => t.Text));
     public IReadOnlyList<BridgeToken> Tokens
@@ -45,7 +49,7 @@ internal sealed class HoverSession : IDisposable
             projectedTokens = BridgePresentation.Tokens(Current, glosses, known, KnowledgeLevel, SupportedReading, LearnedBefore,
                 key => cooledUnits.Contains(key) || cooledUnits.Count >= 256 ? 2 : helpHistory.GetValueOrDefault(key, []).Count(at => DateTimeOffset.Now - at < TimeSpan.FromMinutes(10)), key => visibleAnchors.Contains(key) || newSenseKeys.Contains(key),
                 key => !newSenseKeys.Contains(key) && SharedPolicy.bp_target_allowed(learningTargets.Count, learningTargets.Contains(key) ? 1 : 0) != 0, key => learningTargets.Add(key),
-                key => PreviousMeaning?.Invoke(key) is { Length: > 0 } prior && ReadingPolicy.TryGloss(glosses, key, out var answer) && ReadingPolicy.Key(prior) == ReadingPolicy.Key(answer) && ReadingPolicy.Key(answer) != key);
+                key => PreviousMeaning?.Invoke(key) is { Length: > 0 } prior && ReadingPolicy.TryGloss(glosses, key, out var answer) && ReadingPolicy.Key(prior) == ReadingPolicy.Key(answer) && ReadingPolicy.Key(answer) != key, Plan);
             var words = ReadingPolicy.Units(Current.Line.Text);
             for (int i = 0; i < Math.Min(words.Count, projectedTokens.Count); i++) if (projectedTokens[i].English) visibleAnchors.Add(ReadingPolicy.Key(words[i].Value));
             return projectedTokens;
