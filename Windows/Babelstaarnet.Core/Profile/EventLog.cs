@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -18,21 +17,37 @@ public sealed class EventLogWriter
         sequence = LastSequence(folder);
     }
 
-    public LearningEvent Append(LearningEvent draft)
+    public LearningEvent Append(LearningEvent draft) => Append(draft, out _, out _, out _);
+
+    /// Appends one event and says where its line landed, so the caller can
+    /// account for it without reading the file back.
+    ///
+    /// The line is handed to the operating system, not forced to the disk:
+    /// a flush to disk on every lookup cost the most of any step in reading
+    /// and woke the drive each time. An app crash loses nothing; only power
+    /// loss can drop the last few lines, and a torn last line is already
+    /// skipped by the reader.
+    public LearningEvent Append(LearningEvent draft, out string file, out long start, out long end)
     {
         lock (gate)
         {
-            var e = draft with { Version = LearningEvent.CurrentVersion, Device = folder.DeviceId, Sequence = ++sequence };
-            string line = JsonSerializer.Serialize(e, ProfileJson.Default.LearningEvent) + "\n";
-            string file = folder.EventFile(e.At);
-            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            using var stream = new FileStream(file, FileMode.Append, FileAccess.Write, FileShare.Read);
-            byte[] bytes = Encoding.UTF8.GetBytes(line);
-            stream.Write(bytes);
-            stream.Flush(flushToDisk: true);
+            var e = draft with { Version = LearningEvent.CurrentVersion, Device = folder.DeviceId, Sequence = sequence + 1 };
+            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(e, ProfileJson.Default.LearningEvent);
+            file = folder.EventFile(e.At);
+            if (file != knownDirectoryFor) { Directory.CreateDirectory(Path.GetDirectoryName(file)!); knownDirectoryFor = file; }
+            using var stream = new FileStream(file, FileMode.Append, FileAccess.Write, FileShare.Read, bufferSize: 1);
+            start = stream.Position;
+            byte[] line = new byte[bytes.Length + 1];
+            bytes.CopyTo(line, 0);
+            line[^1] = (byte)'\n';
+            stream.Write(line);
+            end = start + line.Length;
+            sequence = e.Sequence;
             return e;
         }
     }
+
+    private string? knownDirectoryFor;
 
     private static long LastSequence(ProfileFolder folder)
     {
@@ -63,28 +78,43 @@ public sealed class EventLogReader
     /// so a local cache can resume without rereading everything.
     public IReadOnlyDictionary<string, long> Offsets => offsets;
 
+    /// An event this device just appended to <paramref name="file"/> between
+    /// <paramref name="start"/> and <paramref name="end"/>: counted as read,
+    /// so the next <see cref="ReadNew"/> neither rereads nor redecodes it.
+    /// Returns false when the event was already seen.
+    public bool AcceptOwn(LearningEvent e, string file, long start, long end)
+    {
+        string key = Path.GetRelativePath(folder.Root, file).Replace('\\', '/');
+        // Only advance when everything before the line was already consumed;
+        // otherwise leave the file for ReadNew, where the id drops out.
+        if (offsets.GetValueOrDefault(key) == start) offsets[key] = end;
+        return seen.Add(e.Id);
+    }
+
     /// Events not returned before, in the deterministic replay order.
     public List<LearningEvent> ReadNew()
     {
         var fresh = new List<LearningEvent>();
         foreach (var device in folder.Devices())
-        foreach (var file in folder.EventFiles(device))
         {
-            string key = Path.GetRelativePath(folder.Root, file).Replace('\\', '/');
-            long offset = offsets.GetValueOrDefault(key);
-            long length;
-            try { length = new FileInfo(file).Length; }
-            catch (IOException) { continue; }
-            // A shorter file was replaced (restored from the sync service's
-            // history, say); read it again and let duplicate ids drop out.
-            if (length < offset) offset = 0;
-            if (length == offset) continue;
-            List<LearningEvent> read;
-            try { read = ReadComplete(file, offset, out offset); }
-            catch (IOException) { continue; } // not downloaded yet, or locked: try next time
-            offsets[key] = offset;
-            foreach (var e in read)
-                if (e.Device == device && seen.Add(e.Id)) fresh.Add(e);
+            foreach (var file in folder.EventFiles(device))
+            {
+                string key = Path.GetRelativePath(folder.Root, file).Replace('\\', '/');
+                long offset = offsets.GetValueOrDefault(key);
+                long length;
+                try { length = new FileInfo(file).Length; }
+                catch (IOException) { continue; }
+                // A shorter file was replaced (restored from the sync service's
+                // history, say); read it again and let duplicate ids drop out.
+                if (length < offset) offset = 0;
+                if (length == offset) continue;
+                List<LearningEvent> read;
+                try { read = ReadComplete(file, offset, out offset); }
+                catch (IOException) { continue; } // not downloaded yet, or locked: try next time
+                offsets[key] = offset;
+                foreach (var e in read)
+                    if (e.Device == device && seen.Add(e.Id)) fresh.Add(e);
+            }
         }
         fresh.Sort(LearningEventOrder.Instance);
         return fresh;

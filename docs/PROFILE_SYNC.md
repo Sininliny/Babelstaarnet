@@ -33,6 +33,12 @@ devices/{device}/model.json           that device's latest model snapshot
   temporary file first and are then renamed into place.
 - **The device id is local.** It is stored in local app data, so copying the
   folder to another computer does not merge two devices into one.
+- **Recording stays off the folder.** Each first lookup in a line records an
+  event, so recording applies its own event in memory and appends one line
+  without forcing it to disk or rereading the folder. Other devices' events
+  are read every 30 seconds (Windows timer; on Mac while recording). An app
+  crash loses nothing; power loss can drop the last few lines, which a torn
+  last line already tolerates.
 - **No databases in the sync folder.** SQLite and similar files corrupt when a
   sync service copies them mid-write.
 

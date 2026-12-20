@@ -67,10 +67,13 @@ enum LearningLoopChecks {
         let second = try LearningProfile.open(sharedRoot: sharedRoot, localState: directory.appendingPathComponent("b"), deviceName: "second", now: t0)
         check(second.deviceId != first.deviceId && second.model.help("hus", at: t0) == .danish, "A second device rebuilds the model from the shared folder.")
         second.record(LearningEvent(at: t0.adding(seconds: 1), kind: .unknown, word: "kat"))
-        check(first.sync() && first.eventCount == 2 && !first.sync(), "Sync applies another device's events once.")
+        // Recording stays off the folder: the other device's event arrives only through sync.
+        first.record(LearningEvent(at: t0.adding(seconds: 2), kind: .hover, word: "hus"))
+        check(first.eventCount == 2, "Recording does not walk the shared folder.")
+        check(first.sync() && first.eventCount == 3 && !first.sync(), "Sync applies another device's events once, and never this device's own again.")
         let reopened = try LearningProfile.open(sharedRoot: sharedRoot, localState: directory.appendingPathComponent("a"), deviceName: "first", now: t0)
-        reopened.record(LearningEvent(at: t0.adding(seconds: 2), kind: .known, word: "bil"))
-        check(reopened.deviceId == first.deviceId && reopened.eventCount == 3 && reopened.history.last?.sequence == 2, "Reopening keeps the device id and continues its sequence.")
+        reopened.record(LearningEvent(at: t0.adding(seconds: 3), kind: .known, word: "bil"))
+        check(reopened.deviceId == first.deviceId && reopened.eventCount == 4 && reopened.history.last?.sequence == 3 && !reopened.sync(), "Reopening keeps the device id and continues its sequence.")
         let written = try String(contentsOf: ProfileFolder(root: sharedRoot, deviceId: first.deviceId)!.eventFile(at: t0), encoding: .utf8)
         let firstLine = try JSONSerialization.jsonObject(with: Data(written.split(separator: "\n")[0].utf8)) as! [String: Any]
         check(firstLine["t"] as? String == "2026-12-20T09:00:00+00:00", "Event times are written as .NET writes them.")

@@ -146,20 +146,43 @@ final class LearningProfile {
     }
 
     /// Appends an event recorded on this device and applies it.
+    ///
+    /// This is on the reading path (every first lookup in a line), so it
+    /// applies its own event in memory instead of walking the folder, and it
+    /// hands the line to the system without forcing it to disk. Other
+    /// devices' events are read at most every `remoteSyncInterval` seconds
+    /// while recording, or whenever `sync()` is called.
     @discardableResult
     func record(_ draft: LearningEvent) -> LearningEvent? {
         guard !readOnly else { return nil }
-        let written = append(draft)
-        sync()
+        guard let written = append(draft) else { return nil }
+        apply([written])
+        syncRemoteIfDue()
         return written
     }
 
     func recordAll(_ drafts: [LearningEvent]) {
         guard !readOnly, !drafts.isEmpty else { return }
-        for draft in drafts { _ = append(draft) }
+        let written = drafts.compactMap { append($0) }.sorted(by: LearningEvent.ordered)
+        apply(written)
+        syncRemoteIfDue()
+    }
+
+    /// Seconds between reads of other devices' logs while recording; the
+    /// Windows app reads them on a 30-second timer.
+    static let remoteSyncInterval: TimeInterval = 30
+    private var lastSync = ProcessInfo.processInfo.systemUptime
+    private var createdDirectory: URL?
+
+    private func syncRemoteIfDue() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastSync >= Self.remoteSyncInterval else { return }
         sync()
     }
 
+    /// Writes one event and counts it as read, so a later sync neither
+    /// rereads nor decodes it. An app crash loses nothing; only power loss
+    /// can drop the last lines, and a torn last line is skipped on reading.
     private func append(_ draft: LearningEvent) -> LearningEvent? {
         var event = draft
         event.version = LearningEvent.currentVersion
@@ -170,20 +193,29 @@ final class LearningProfile {
         guard var line = try? encoder.encode(event) else { return nil }
         line.append(10)
         let file = folder.eventFile(at: event.at)
+        let start: Int
         do {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let directory = file.deletingLastPathComponent()
+            if createdDirectory != directory {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                createdDirectory = directory
+            }
             if !FileManager.default.fileExists(atPath: file.path) {
                 FileManager.default.createFile(atPath: file.path, contents: nil)
             }
             let handle = try FileHandle(forWritingTo: file)
             defer { try? handle.close() }
-            try handle.seekToEnd()
+            start = try Int(handle.seekToEnd())
             try handle.write(contentsOf: line)
-            try handle.synchronize()
         } catch {
             return nil
         }
         sequence = event.sequence
+        let key = "devices/\(folder.deviceId)/\(file.lastPathComponent)"
+        // Only advance when everything before the line was already consumed;
+        // otherwise leave the file to sync(), where the id drops out.
+        if (offsets[key] ?? 0) == start { offsets[key] = start + line.count }
+        guard seen.insert("\(event.device)#\(event.sequence)").inserted else { return nil }
         return event
     }
 
@@ -191,6 +223,7 @@ final class LearningProfile {
     /// applies them in the shared order. Returns true when anything changed.
     @discardableResult
     func sync() -> Bool {
+        lastSync = ProcessInfo.processInfo.systemUptime
         var fresh: [LearningEvent] = []
         for device in folder.devices() {
             for file in folder.eventFiles(of: device) {
@@ -208,7 +241,15 @@ final class LearningProfile {
         }
         guard !fresh.isEmpty else { return false }
         fresh.sort(by: LearningEvent.ordered)
-        let late = history.last.map { LearningEvent.ordered(fresh[0], $0) } ?? false
+        apply(fresh)
+        return true
+    }
+
+    /// Applies ordered events; rebuilds when they belong before ones
+    /// already applied, so every device ends in the same state.
+    private func apply(_ fresh: [LearningEvent]) {
+        guard let first = fresh.first else { return }
+        let late = history.last.map { LearningEvent.ordered(first, $0) } ?? false
         history.append(contentsOf: fresh)
         if late {
             history.sort(by: LearningEvent.ordered)
@@ -218,7 +259,6 @@ final class LearningProfile {
             for event in fresh { model.apply(event) }
         }
         for callback in onChange { callback() }
-        return true
     }
 
     var eventCount: Int { history.count }
