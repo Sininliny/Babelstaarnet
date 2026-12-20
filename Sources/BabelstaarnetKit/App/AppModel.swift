@@ -149,9 +149,23 @@ public final class AppModel: ObservableObject {
     )
     private lazy var focusedRegionSelectionPolicy =
         FocusedRegionSelectionPolicy(language: languages.source)
-    private lazy var learnerProfileStore = LearnerProfileStore(
-        language: languages.source, storageKey: "learnerProfile.words" + pairSuffix
-    )
+    private lazy var learnerProfileStore: LearnerProfileStore = {
+        let store = LearnerProfileStore(
+            language: self.languages.source, storageKey: "learnerProfile.words" + self.pairSuffix
+        )
+        // The learner model decides what stays in Danish (docs/PROFILE_SYNC.md,
+        // "Learning loop"). If its folder cannot be opened the Level rules stay.
+        let base = LanguagePackageManager.profileURL(source: self.languages.source.code, target: self.languages.target.code)
+        let structural = self.languages.source.structuralWords
+        let local = base.appendingPathComponent("learning-device")
+        if let profile = try? LearningProfile.open(
+            sharedRoot: base.appendingPathComponent("learning-profile"), localState: local,
+            deviceName: "Mac", now: LearningTime(Date()), structural: { structural.contains($0) }
+        ) {
+            store.attachLearning(profile, marker: local.appendingPathComponent("legacy-imported"))
+        }
+        return store
+    }()
     private let systemIdleMonitor = SystemIdleMonitor()
     private let engineInstallerService = EngineInstallerService()
     private let speechService = SpeechService()
@@ -801,7 +815,7 @@ public final class AppModel: ObservableObject {
             .map { entry in
                 (
                     entry,
-                    WordReviewPolicy.dueDate(
+                    learnerProfileStore.reviewDue(forKey: entry.id, at: date) ?? WordReviewPolicy.dueDate(
                         for: learnerProfileStore.progress(
                             forKey: entry.id,
                             at: date
@@ -822,7 +836,7 @@ public final class AppModel: ObservableObject {
 
     /// When `entry` next comes up for review.
     func wordBookDueDate(for entry: WordBookEntry) -> Date {
-        WordReviewPolicy.dueDate(
+        learnerProfileStore.reviewDue(forKey: entry.id) ?? WordReviewPolicy.dueDate(
             for: learnerProfileStore.progress(forKey: entry.id),
             savedAt: entry.savedAt
         )

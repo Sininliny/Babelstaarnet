@@ -36,7 +36,12 @@ final class OverlayWindowController {
     private var helpHistory: [String: [Date]] = [:]
     private var learningTargets = Set<String>()
     private var cooledUnits = Set<String>()
-    func resetLearningSession() { helpHistory.removeAll(); learningTargets.removeAll(); cooledUnits.removeAll(); visibleAnchorKeys.removeAll() }
+    func resetLearningSession() { helpHistory.removeAll(); learningTargets.removeAll(); cooledUnits.removeAll(); visibleAnchorKeys.removeAll(); readingTracker?.resetSession() }
+    /// Turns the hover loop into learning events once the learner model
+    /// decides; its plan for the open line says which words stay Danish.
+    private lazy var readingTracker: ReadingTracker? = learnerProfile.learning.map { profile in
+        ReadingTracker(profile: profile, supported: { [weak self] in self?.supportedReading ?? false })
+    }
     private var overlays: [CGDirectDisplayID: DisplayOverlay] = [:]
     private var mouseTimer: Timer?
     private var hoverSpeechTimer: Timer?
@@ -234,6 +239,7 @@ final class OverlayWindowController {
     }
 
     func hide() {
+        readingTracker?.close(at: LearningTime(Date()))
         overlays.removeAll()
         overlayGeneration &+= 1
         dismissBubble()
@@ -349,6 +355,7 @@ final class OverlayWindowController {
             )
         }
 
+        readingTracker?.move(x: Double(point.x), y: Double(point.y), at: LearningTime(Date()))
         if !force, isBubbleHeld, bubblesAreVisible {
             return
         }
@@ -426,6 +433,13 @@ final class OverlayWindowController {
         temporarilyHeldForIdle = false
 
         if targetChanged {
+            readingTracker?.focus(
+                line: match.region.sourceText,
+                words: match.region.words.map { learnerProfile.normalizedKey(for: $0.sourceText) },
+                focus: learnerProfile.normalizedKey(for: match.word.sourceText),
+                lineHeight: Double(match.word.frame.height),
+                at: LearningTime(Date())
+            )
             if learnerProfile.recordEncounter(
                 for: match.word.sourceText,
                 context: match.region.sourceText
@@ -499,6 +513,13 @@ final class OverlayWindowController {
         var selectedChallenge: String?
         let stateForWord: (String) -> LanguageTransferState = { [self] candidate in
             let candidateKey = learnerProfile.normalizedKey(for: candidate)
+            // The open line's plan alone decides its words: only its Danish
+            // words and its probe stay in Danish.
+            if let plan = readingTracker?.plan, plan.words.contains(candidateKey) {
+                let english = plan.help(for: candidateKey) == .english
+                if english { visibleAnchorKeys.insert(candidateKey) }
+                return english ? .learning : .known
+            }
             let level = knowledgeLevelForWord(candidate)
             let progress = learnerProfile.progress(for: candidate, at: now)
             let currentMeaning = region.words.first { learnerProfile.normalizedKey(for: $0.sourceText) == candidateKey }?.translatedText
@@ -584,6 +605,7 @@ final class OverlayWindowController {
 
     private func requestSentenceMeaning() {
         bubbleState.sentenceHelpRequested.toggle()
+        if bubbleState.sentenceHelpRequested { readingTracker?.sentenceHelp(at: LearningTime(Date())) }
         if !bubbleState.sentenceHelpRequested || bubbleState.sentenceMeaning != nil { refreshCurrentCard(preservePosition: true); return }
         guard let word = currentWord, let region = currentRegion else { return }
         let sentence = sentenceAssembly.sentence(containing: word, in: region, among: overlays[word.displayID]?.regions ?? [region]).text
