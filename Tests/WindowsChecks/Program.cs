@@ -57,6 +57,7 @@ internal static class Program
             VocabularyChecks(temporary);
             checks += ParityChecks.Run(temporary);
             checks += LearningProfileChecks.Run(temporary);
+            checks += LearnerPolicyChecks.Run();
             checks += ReadingParityChecks.Run(temporary);
             checks += await SharedPolicyChecks.RunAsync(temporary);
             checks += NativeExperienceChecks.Run(temporary);

@@ -56,6 +56,47 @@ BP_API int32_t bp_summary_valid(const char *source, const char *summary, const c
 BP_API int32_t bp_target_allowed(int32_t target_count, int32_t already_target);
 /* DR: 0 public RSS metadata, 1 full-article fetch/adaptation, 2 local RSS excerpt simplification. */
 BP_API int32_t bp_source_capability(int32_t capability);
+/* Learner model arithmetic (see LearnerModel.c). Caller-owned plain structs,
+   times in seconds since 1970, NAN for "never". Help: 0 English, 1 probe, 2 Danish. */
+#define BP_BEHAVIOUR_FEATURES 9
+typedef struct bp_word_memory {
+    double half_life, last_evidence, last_skip_credit, probe_cooldown_until, probe_evidence, last_probe_pass;
+    int32_t confirmed, reserved;
+} bp_word_memory;
+typedef struct bp_behaviour {
+    double weights[BP_BEHAVIOUR_FEATURES];
+    double covariance[BP_BEHAVIOUR_FEATURES * BP_BEHAVIOUR_FEATURES];
+    double examples, looked_up;
+    double dwell_count, dwell_mean, dwell_m2, exit_count, exit_mean, exit_m2;
+} bp_behaviour;
+typedef struct bp_calibration { double weight, lookups, margin; } bp_calibration;
+BP_API double bp_required_evidence(double prior);
+/* start: 0 new word, 1 likely known (probe candidate), 2 known (structural). */
+BP_API void bp_memory_init(bp_word_memory *memory, int32_t start, double at);
+BP_API double bp_memory_recall(const bp_word_memory *memory, double now);
+BP_API double bp_memory_due(const bp_word_memory *memory, double recall);
+BP_API int32_t bp_memory_help(const bp_word_memory *memory, double now);
+BP_API int32_t bp_memory_level(const bp_word_memory *memory, double now);
+BP_API int32_t bp_memory_pass_counts(const bp_word_memory *memory, double now);
+BP_API void bp_memory_hovered(bp_word_memory *memory, double at);
+BP_API void bp_memory_marked(bp_word_memory *memory, int32_t known, double at);
+BP_API void bp_memory_reviewed(bp_word_memory *memory, int32_t remembered, double at);
+BP_API void bp_memory_probed(bp_word_memory *memory, int32_t passed, double at, double trust, double required);
+BP_API int32_t bp_memory_skipped(bp_word_memory *memory, double reliability, double at);
+BP_API void bp_behaviour_init(bp_behaviour *behaviour);
+BP_API void bp_behaviour_features(const bp_behaviour *behaviour, int32_t word_count, int32_t expected_unknown,
+    double dwell_seconds, double exit_speed, double forward_share, int32_t regressions, int32_t left_by_scroll, double *features);
+BP_API int32_t bp_behaviour_parked(int32_t hovered_words, double mean_speed);
+BP_API void bp_behaviour_observe(bp_behaviour *behaviour, int32_t word_count, double dwell_seconds, double exit_speed);
+BP_API double bp_behaviour_predict(const bp_behaviour *behaviour, const double *features);
+BP_API double bp_behaviour_trust(const bp_behaviour *behaviour, const double *features);
+BP_API void bp_behaviour_train(bp_behaviour *behaviour, const double *features, int32_t looked_up);
+BP_API double bp_starting_ability(void);
+BP_API double bp_prior(double ability, int32_t rank);
+BP_API double bp_ability_step(double ability, int32_t rank, double trust, int32_t looked_up);
+BP_API void bp_calibration_init(bp_calibration *calibration);
+BP_API void bp_calibration_add(bp_calibration *calibration, int32_t looked_up, double trust);
+BP_API void bp_calibration_update(bp_calibration *calibration);
 #ifdef __cplusplus
 }
 #endif

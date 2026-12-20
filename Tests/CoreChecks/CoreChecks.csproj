@@ -9,5 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../Windows/Babelstaarnet.Core/Babelstaarnet.Core.csproj" />
+    <Content Include="../Shared/learner-model.json" Link="Shared/learner-model.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(BabelPolicy C)
-add_library(babel_policy SHARED BabelPolicy.c OcrPixels.c)
+add_library(babel_policy SHARED BabelPolicy.c LearnerModel.c OcrPixels.c)
 target_include_directories(babel_policy PUBLIC include)
 set_target_properties(babel_policy PROPERTIES C_STANDARD 11 C_VISIBILITY_PRESET hidden)
 if(MSVC)
