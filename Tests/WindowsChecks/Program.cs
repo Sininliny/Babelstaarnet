@@ -241,6 +241,7 @@ internal static class Program
         Check(store.Saved.Single().DueAt == now.AddDays(60), "Mastered review interval is sixty days.");
         store.Review("æbler", false, now);
         Check(store.Saved.Single().DueAt == now.AddHours(1), "A missed review resets the interval.");
+        store.Flush();
         var restored = new VocabularyStore(path);
         Check(restored.Saved.Single().Meaning == "apples" && !restored.LeaveInDanish("æbler"), "Learning and meanings must survive restart.");
         store.Observe("læser", "Hun læser her.", now);
@@ -254,6 +255,14 @@ internal static class Program
         Check(store.LeaveInDanish("læser"), "Spaced encounters in different contexts should fade English help.");
         Check(!store.IsKnown("læser"), "Passive fading must keep the focused English safety net until a word is explicitly known, as on Mac.");
         store.Flush();
+        // Saving runs off the caller's thread; a burst of changes coalesces and
+        // Flush still leaves the newest state on disk.
+        string burstPath = Path.Combine(temporary, "burst-vocabulary.json"); var burst = new VocabularyStore(burstPath);
+        static string Letters(int n) { string word = "ord"; do { word += (char)('a' + n % 26); n /= 26; } while (n > 0); return word; }
+        for (int i = 0; i < 300; i++) burst.Save(Letters(i), "word " + i, "Et ord.", now.AddSeconds(i));
+        burst.Mark(Letters(299), false, now.AddMinutes(10)); burst.Flush();
+        var reopened = new VocabularyStore(burstPath);
+        Check(reopened.Saved.Count() == 300 && reopened.Saved.First().Meaning == "word 299" && reopened.Saved.First().ReviewedAt == now.AddMinutes(10), "Coalesced background saves must persist the newest vocabulary on Flush.");
         string broken = Path.Combine(temporary, "broken.json");
         File.WriteAllText(broken, "broken data");
         try { _ = new VocabularyStore(broken); throw new Exception("Corrupt data must be reported."); }

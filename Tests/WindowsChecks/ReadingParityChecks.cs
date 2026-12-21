@@ -52,7 +52,7 @@ internal static class ReadingParityChecks
         string path = Path.Combine(directory, "lemma-progress.json"); var store = new VocabularyStore(path);
         store.Mark("læse", true, now); store.RecordLemma("læser", "læse");
         Check(store.EffectiveLevel("læser") == 3, "A known dictionary form must transfer limited familiarity to unseen inflections.");
-        store.Mark("læser", false, now);
+        store.Mark("læser", false, now); store.Flush();
         Check(store.EffectiveLevel("læser") == 0 && new VocabularyStore(path).EffectiveLevel("læser") == 0, "Explicit unknown feedback must override inherited familiarity across restart.");
         store.Save("læser", "reads", "Hun læser.", now); store.ResetLearning();
         Check(store.EffectiveLevel("læser") == 0 && store.Saved.Single().Lemma == "læse", "Reset must clear learning associations while preserving Word Book dictionary forms.");
