@@ -27,6 +27,9 @@ actor ScreenCaptureService {
     private var contentCachedAt = Date.distantPast
     private var cachedScreens: [ScreenGeometry] = []
     private var screensCachedAt = Date.distantPast
+    /// The last ordinary (unexpanded) crop, kept while the pointer reads
+    /// inside it so unchanged pixels hash the same and skip OCR.
+    private var stableCapture: (displayID: CGDirectDisplayID, frame: CGRect)?
 
     nonisolated var hasPermission: Bool {
         CGPreflightScreenCaptureAccess()
@@ -104,13 +107,23 @@ actor ScreenCaptureService {
             throw ScreenCaptureError.noDisplays
         }
 
-        let captureFrame = AdaptiveCapturePlanner.captureFrame(
+        var captureFrame = AdaptiveCapturePlanner.captureFrame(
             around: cursor,
             on: screen.frame,
             estimatedTextHeight: estimatedTextHeight,
             velocity: velocity,
             expansion: expansion
         )
+        if expansion == 1 {
+            captureFrame = AdaptiveCapturePlanner.stableFrame(
+                previous: stableCapture?.displayID == screen.displayID
+                    ? stableCapture?.frame : nil,
+                proposed: captureFrame,
+                cursor: cursor,
+                on: screen.frame
+            )
+            stableCapture = (screen.displayID, captureFrame)
+        }
         let sourceRect = AdaptiveCapturePlanner.sourceRect(
             for: captureFrame,
             on: screen.frame

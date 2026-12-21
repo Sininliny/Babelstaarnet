@@ -14,6 +14,7 @@ enum AdaptiveCapturePlannerChecks {
         aWordWellInsideTheCropDoesNot()
         aPageOfWordsIsNeverExpanded()
         textHeightFollowsTheMedianWord()
+        theCropHoldsStillWhileReadingInsideIt()
         print("Adaptive capture planner checks passed")
     }
 
@@ -189,5 +190,53 @@ enum AdaptiveCapturePlannerChecks {
             displayID: 1,
             words: words
         )
+    }
+
+    private static func theCropHoldsStillWhileReadingInsideIt() {
+        let screen = CGRect(x: 0, y: 0, width: 1_920, height: 1_080)
+        let previous = CGRect(x: 600, y: 400, width: 700, height: 260)
+        func proposed(at cursor: CGPoint) -> CGRect {
+            AdaptiveCapturePlanner.captureFrame(
+                around: cursor,
+                on: screen,
+                estimatedTextHeight: 22,
+                velocity: .zero
+            )
+        }
+        // The next line down, well inside the crop: the same pixels again.
+        let nextLine = CGPoint(x: 900, y: 560)
+        precondition(AdaptiveCapturePlanner.stableFrame(
+            previous: previous,
+            proposed: proposed(at: nextLine),
+            cursor: nextLine,
+            on: screen
+        ) == previous)
+        // Near its edge, the crop follows the pointer again.
+        let edge = CGPoint(x: 1_260, y: 560)
+        precondition(AdaptiveCapturePlanner.stableFrame(
+            previous: previous,
+            proposed: proposed(at: edge),
+            cursor: edge,
+            on: screen
+        ) == proposed(at: edge))
+        // Without a previous crop, or once text grew past it, it is not kept.
+        precondition(AdaptiveCapturePlanner.stableFrame(
+            previous: nil,
+            proposed: proposed(at: nextLine),
+            cursor: nextLine,
+            on: screen
+        ) == proposed(at: nextLine))
+        let large = AdaptiveCapturePlanner.captureFrame(
+            around: nextLine,
+            on: screen,
+            estimatedTextHeight: 80,
+            velocity: .zero
+        )
+        precondition(AdaptiveCapturePlanner.stableFrame(
+            previous: previous,
+            proposed: large,
+            cursor: nextLine,
+            on: screen
+        ) == large)
     }
 }

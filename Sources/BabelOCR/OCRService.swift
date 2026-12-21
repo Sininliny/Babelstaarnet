@@ -23,6 +23,22 @@ public actor OCRService {
         let imageHash: Int
         let focusX: Int
         let focusY: Int
+
+        /// The same pixels, whatever the pointer was over.
+        var page: CacheKey {
+            CacheKey(
+                displayID: displayID,
+                frameX: frameX,
+                frameY: frameY,
+                frameWidth: frameWidth,
+                frameHeight: frameHeight,
+                imageWidth: imageWidth,
+                imageHeight: imageHeight,
+                imageHash: imageHash,
+                focusX: .min,
+                focusY: .min
+            )
+        }
     }
 
     private struct CachedResult {
@@ -50,6 +66,12 @@ public actor OCRService {
     }
     private let resultCache = BoundedCache<CacheKey, CachedResult>(
         capacity: 12
+    )
+    /// The last readings by pixels alone. A pointer that moves to another
+    /// word those same pixels already gave is served from here instead of
+    /// running every pass again for the new focus.
+    private let pageCache = BoundedCache<CacheKey, CachedResult>(
+        capacity: 4
     )
     /// Whether the installed Tesseract can actually read this language,
     /// remembered because answering it costs a process launch.
@@ -97,6 +119,13 @@ public actor OCRService {
         if let cacheKey,
            let cached = resultCache[cacheKey] {
             return (cached.regions, cached.engine)
+        }
+        if let cacheKey,
+           let focusPoint,
+           let page = pageCache[cacheKey.page],
+           Self.containsWord(at: focusPoint, in: page.regions) {
+            resultCache[cacheKey] = page
+            return (page.regions, page.engine)
         }
 
         // Each pass below is expensive enough to be worth remembering rather
@@ -509,8 +538,19 @@ public actor OCRService {
     ) -> (regions: [TextRegion], engine: String) {
         if let cacheKey {
             resultCache[cacheKey] = result
+            pageCache[cacheKey.page] = result
         }
         return (result.regions, result.engine)
+    }
+
+    /// Whether a recognized word lies under `point`, with the same small
+    /// margin hover hit testing allows.
+    static func containsWord(at point: CGPoint, in regions: [TextRegion]) -> Bool {
+        regions.contains { region in
+            region.words.contains {
+                $0.frame.insetBy(dx: -4, dy: -5).contains(point)
+            }
+        }
     }
 
     private nonisolated static func candidateRegions(
