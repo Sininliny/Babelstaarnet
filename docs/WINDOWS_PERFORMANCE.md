@@ -17,6 +17,14 @@ the first local or cached word result from appearing.
 - Sentence and explanation projections are reused until an answer or learning
   change invalidates them. Existing sentence layout nodes and native panel
   frames continue to be reused.
+- Vocabulary saves (Knew, More English, Word Book saves, reviews) no longer
+  serialize and write the whole vocabulary on the dispatcher. The caller
+  copies the entries and one background writer writes the newest copy; while
+  it is busy, further UI changes only mark the store dirty and are written as
+  one copy afterwards. `Flush` (shutdown, language switch) waits for the
+  writer and reports a failed last save. In a 100,000-entry Linux fixture the
+  caller's worst Save went from about 150–330 ms to about 30 ms; the copy is
+  what remains.
 - Word Book uses a recycling virtualized list. Search and familiarity filters
   operate on data, while visible containers create row controls.
 - Contextual meanings keep completed focused answers and partial sentence

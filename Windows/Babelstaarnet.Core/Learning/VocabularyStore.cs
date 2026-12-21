@@ -55,7 +55,18 @@ public sealed class VocabularyStore
     private readonly Dictionary<string, VocabularyEntry> words;
     private int pendingEncounters;
     private DateTimeOffset lastSaved;
-    private Task pendingWrite = Task.CompletedTask;
+    // Saving serializes the whole vocabulary (up to MaximumEntries), so it
+    // never runs on the caller's thread. One background writer writes the
+    // newest snapshot. While it is busy, changes made on a thread with a
+    // synchronization context (the UI) only mark the store dirty; the writer
+    // asks that thread for one fresh snapshot when it finishes, so a burst of
+    // changes costs one copy instead of one per change.
+    private readonly object writeLock = new();
+    private (VocabularyEntry[] Words, Dictionary<string, string> Lemmas)? queuedWrite;
+    private bool writing, dirty;
+    private SynchronizationContext? owner;
+    private Task writer = Task.CompletedTask;
+    private Exception? writeFailure;
     private readonly Dictionary<string, string> lemmas;
     private bool migratedKeys;
     public const int MaximumEntries = 100_000;
@@ -124,7 +135,7 @@ public sealed class VocabularyStore
             if (profile is null && entry.Level < 4) entry.Level = Math.Max(entry.EffectiveLevel(now), entry.SpacedEncounters switch { <= 1 => 0, <= 3 => 1, <= 6 => 2, _ => 3 });
         }
         pendingEncounters++;
-        if (pendingEncounters >= 12 || now - lastSaved >= TimeSpan.FromSeconds(8)) Persist(defer: true); else Changed?.Invoke();
+        if (pendingEncounters >= 12 || now - lastSaved >= TimeSpan.FromSeconds(8)) Persist(); else Changed?.Invoke();
     }
     public void Save(string word, string meaning, string sentence, DateTimeOffset now)
     {
@@ -181,29 +192,61 @@ public sealed class VocabularyStore
         var entry = new VocabularyEntry { Key = key, Word = word, Level = EffectiveLevel(key), Lemma = lemmas.GetValueOrDefault(key) };
         words[key] = entry; return entry;
     }
-    private void Persist(bool defer = false)
+    private void Persist() => Persist(force: false);
+    private void Persist(bool force)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         if (migratedKeys && File.Exists(path) && !File.Exists(path + ".pre-unicode.bak")) File.Copy(path, path + ".pre-unicode.bak");
         migratedKeys = false;
-        var snapshot = words.Values.Select(e => e.Snapshot()).ToArray(); var lemmaSnapshot = new Dictionary<string, string>(lemmas);
-        void Write()
+        var context = SynchronizationContext.Current;
+        lock (writeLock)
         {
-            string temporary = path + ".tmp"; File.WriteAllText(temporary, JsonSerializer.Serialize(snapshot)); File.Move(temporary, path, overwrite: true);
-            File.WriteAllText(path + ".lemmas.json.tmp", JsonSerializer.Serialize(lemmaSnapshot)); File.Move(path + ".lemmas.json.tmp", path + ".lemmas.json", overwrite: true);
+            owner = context;
+            if (writing && context is not null && !force) dirty = true;
+            else
+            {
+                dirty = false;
+                queuedWrite = (words.Values.Select(e => e.Snapshot()).ToArray(), new Dictionary<string, string>(lemmas));
+                if (!writing) { writing = true; writer = Task.Run(DrainWrites); }
+            }
         }
-        var previous = pendingWrite;
-        async Task WaitForPrevious()
-        {
-            // A newer complete snapshot can repair a failed background save.
-            try { await previous.ConfigureAwait(false); }
-            catch (IOException) { } catch (UnauthorizedAccessException) { }
-        }
-        if (defer) pendingWrite = Task.Run(async () => { await WaitForPrevious().ConfigureAwait(false); Write(); });
-        else { WaitForPrevious().GetAwaiter().GetResult(); Write(); pendingWrite = Task.CompletedTask; }
         pendingEncounters = 0; lastSaved = DateTimeOffset.Now; Changed?.Invoke();
     }
-    public void Flush() { if (pendingEncounters > 0) Persist(); pendingWrite.GetAwaiter().GetResult(); }
+    private void DrainWrites()
+    {
+        while (true)
+        {
+            (VocabularyEntry[] Words, Dictionary<string, string> Lemmas) next;
+            lock (writeLock)
+            {
+                if (queuedWrite is not { } queued)
+                {
+                    writing = false;
+                    if (dirty) owner?.Post(_ => { bool stale; lock (writeLock) stale = dirty && !writing; if (stale) Persist(); }, null);
+                    return;
+                }
+                next = queued; queuedWrite = null;
+            }
+            // A newer complete snapshot repairs a failed earlier save.
+            try
+            {
+                string temporary = path + ".tmp"; File.WriteAllText(temporary, JsonSerializer.Serialize(next.Words)); File.Move(temporary, path, overwrite: true);
+                File.WriteAllText(path + ".lemmas.json.tmp", JsonSerializer.Serialize(next.Lemmas)); File.Move(path + ".lemmas.json.tmp", path + ".lemmas.json", overwrite: true);
+                writeFailure = null;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { writeFailure = error; }
+        }
+    }
+    /// Waits until every change so far is on disk; reports a failed last save.
+    public void Flush()
+    {
+        bool stale; lock (writeLock) stale = dirty;
+        if (stale || pendingEncounters > 0) Persist(force: true);
+        // The running writer drains every snapshot queued before this call.
+        Task current; lock (writeLock) current = writer;
+        current.GetAwaiter().GetResult();
+        if (writeFailure is { } failure) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
+    }
     public string Csv()
     {
         static string Field(string value) => "\"" + value.Replace("\"", "\"\"") + "\"";
