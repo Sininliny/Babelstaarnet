@@ -35,6 +35,8 @@ final class WordBookStore: ObservableObject {
 
     private let defaults: UserDefaults
     private let storageKey: String
+    /// Encodes the book off the main thread; a burst of saves writes once.
+    private let writer: LatestSnapshotWriter<[WordBookEntry]>
 
     init(
         defaults: UserDefaults = .standard,
@@ -42,6 +44,14 @@ final class WordBookStore: ObservableObject {
     ) {
         self.defaults = defaults
         self.storageKey = storageKey
+        writer = LatestSnapshotWriter(
+            label: "dev.sinin.babelstaarnet.word-book"
+        ) { [defaults] snapshot in
+            guard let data = try? JSONEncoder().encode(snapshot) else {
+                return
+            }
+            defaults.set(data, forKey: storageKey)
+        }
         if let data = defaults.data(forKey: storageKey),
            let decoded = try? JSONDecoder().decode(
                [WordBookEntry].self,
@@ -155,7 +165,15 @@ final class WordBookStore: ObservableObject {
 
     func removeAll() {
         entries.removeAll()
+        // A save still waiting must not bring the book back afterwards.
+        writer.discardPending()
+        writer.flush()
         defaults.removeObject(forKey: storageKey)
+    }
+
+    /// Returns once every change so far is in the user defaults.
+    func flushPersistence() {
+        writer.flush()
     }
 
     /// The book as a spreadsheet, for flash-card apps and anything else that
@@ -182,9 +200,6 @@ final class WordBookStore: ObservableObject {
     }
 
     private func persist() {
-        guard let data = try? JSONEncoder().encode(entries) else {
-            return
-        }
-        defaults.set(data, forKey: storageKey)
+        writer.submit(entries)
     }
 }
