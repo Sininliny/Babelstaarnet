@@ -33,14 +33,21 @@ internal sealed class PixelSnapshot(byte[] bytes, Size size, PixelPoint origin)
     internal static PixelSnapshot Capture(Bitmap bitmap, PixelPoint origin)
     {
         byte[] bytes = GC.AllocateUninitializedArray<byte>(checked(bitmap.Width * bitmap.Height * 4));
+        CopyPixels(bitmap, bytes);
+        return new(bytes, bitmap.Size, origin);
+    }
+    /// Copies the bitmap's BGRA rows, tightly packed, into the start of
+    /// <paramref name="destination"/>, which may be longer (a pooled array).
+    internal static void CopyPixels(Bitmap bitmap, byte[] destination)
+    {
+        int rowBytes = checked(bitmap.Width * 4);
+        if (destination.Length < checked(rowBytes * bitmap.Height)) throw new ArgumentException("The destination is smaller than the bitmap.", nameof(destination));
         var locked = bitmap.LockBits(new Rectangle(Point.Empty, bitmap.Size), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
         try
         {
-            int rowBytes = bitmap.Width * 4;
-            if (locked.Stride == rowBytes) Marshal.Copy(locked.Scan0, bytes, 0, bytes.Length);
-            else for (int row = 0; row < bitmap.Height; row++) Marshal.Copy(IntPtr.Add(locked.Scan0, row * locked.Stride), bytes, row * rowBytes, rowBytes);
+            if (locked.Stride == rowBytes) Marshal.Copy(locked.Scan0, destination, 0, rowBytes * bitmap.Height);
+            else for (int row = 0; row < bitmap.Height; row++) Marshal.Copy(IntPtr.Add(locked.Scan0, row * locked.Stride), destination, row * rowBytes, rowBytes);
         }
         finally { bitmap.UnlockBits(locked); }
-        return new(bytes, bitmap.Size, origin);
     }
 }

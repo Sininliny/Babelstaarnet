@@ -10,6 +10,11 @@ the first local or cached word result from appearing.
   There is no full-image hash or new pixel-sized allocation on that path.
   The only unsafe code is the bounded row comparison while `LockBits` owns
   the native pointer; stride, region bounds and origin are checked.
+- A new crop is copied once, into its snapshot. The OCR pass reuses those
+  bytes when no resize is needed and otherwise stages the resized pixels in
+  a pooled array, because `SoftwareBitmap` copies its input anyway. Before,
+  every pass allocated another pixel-sized array (about 33 MB for a 4K
+  frame) that only the garbage collector reclaimed.
 - Pixel allocation/copy and the wait for the Windows compositor run away from
   the dispatcher. Only panel exclusion and restoration touch WPF windows.
 - Inactive reading stops the polling timer. Idle reading checks for input at
