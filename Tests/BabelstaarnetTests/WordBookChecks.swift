@@ -50,6 +50,7 @@ enum WordBookChecks {
         precondition(book.entries.map(\.id) == ["jo", "får", "masse"])
         precondition(book.entries[2].meaning.isEmpty)
         book.setMeaning("lot", for: "masse")
+        book.flushPersistence()
 
         let reopened = WordBookStore(defaults: defaults, storageKey: "book")
         precondition(reopened.entries == book.entries)
@@ -60,10 +61,32 @@ enum WordBookChecks {
 
         reopened.remove("får")
         precondition(!reopened.contains("får"))
+        reopened.flushPersistence()
         precondition(
             WordBookStore(defaults: defaults, storageKey: "book")
                 .entries.count == 2
         )
+
+        // A burst of saves is written once, newest last, and clearing the book
+        // is not undone by a save that was still waiting.
+        let burst = WordBookStore(defaults: defaults, storageKey: "burst")
+        for index in 0..<200 {
+            burst.save(
+                key: "ord\(index)",
+                word: "ord\(index)",
+                meaning: "word \(index)",
+                sentence: "",
+                at: earlier.addingTimeInterval(TimeInterval(index))
+            )
+        }
+        burst.flushPersistence()
+        let reopenedBurst = WordBookStore(defaults: defaults, storageKey: "burst")
+        precondition(reopenedBurst.entries.count == 200)
+        precondition(reopenedBurst.entries.first?.meaning == "word 199")
+        burst.save(key: "sidste", word: "sidste", meaning: "last", sentence: "")
+        burst.removeAll()
+        burst.flushPersistence()
+        precondition(defaults.data(forKey: "burst") == nil)
 
         print("Word book checks passed")
     }

@@ -413,10 +413,8 @@ final class LearnerProfileStore {
 
     private let defaults: UserDefaults
     private let storageKey: String
-    private let persistenceQueue = DispatchQueue(
-        label: "dev.sinin.babelstaarnet.learner-profile",
-        qos: .utility
-    )
+    private let entryWriter: LatestSnapshotWriter<[String: LearnerWordProgress]>
+    private let lemmaWriter: LatestSnapshotWriter<[String: String]>
     private var entries: [String: LearnerWordProgress]
     /// The dictionary form of each form whose one the contextual glosser has
     /// given, so what is known about "gå" can carry to "gik".
@@ -438,6 +436,22 @@ final class LearnerProfileStore {
         self.defaults = defaults
         self.storageKey = storageKey
         self.lemmaStorageKey = storageKey + ".lemmas"
+        entryWriter = LatestSnapshotWriter(
+            label: "dev.sinin.babelstaarnet.learner-profile"
+        ) { [defaults] snapshot in
+            guard let data = try? JSONEncoder().encode(snapshot) else {
+                return
+            }
+            defaults.set(data, forKey: storageKey)
+        }
+        lemmaWriter = LatestSnapshotWriter(
+            label: "dev.sinin.babelstaarnet.learner-profile.lemmas"
+        ) { [defaults, lemmaStorageKey = storageKey + ".lemmas"] snapshot in
+            guard let data = try? JSONEncoder().encode(snapshot) else {
+                return
+            }
+            defaults.set(data, forKey: lemmaStorageKey)
+        }
         lemmaByForm = defaults.data(forKey: storageKey + ".lemmas").flatMap {
             try? JSONDecoder().decode([String: String].self, from: $0)
         } ?? [:]
@@ -672,15 +686,7 @@ final class LearnerProfileStore {
             lemmaByForm.removeValue(forKey: evicted)
         }
         lemmaByForm[formKey] = lemmaKey
-        let snapshot = lemmaByForm
-        let defaults = self.defaults
-        let lemmaStorageKey = self.lemmaStorageKey
-        persistenceQueue.async {
-            guard let data = try? JSONEncoder().encode(snapshot) else {
-                return
-            }
-            defaults.set(data, forKey: lemmaStorageKey)
-        }
+        lemmaWriter.submit(lemmaByForm)
     }
 
     /// The answer to a review card in the word book.
@@ -865,19 +871,12 @@ final class LearnerProfileStore {
     }
 
     func flushPersistence() {
-        persistenceQueue.sync {}
+        entryWriter.flush()
+        lemmaWriter.flush()
     }
 
     private func save() {
-        let snapshot = entries
-        let defaults = self.defaults
-        let storageKey = self.storageKey
-        persistenceQueue.async {
-            guard let data = try? JSONEncoder().encode(snapshot) else {
-                return
-            }
-            defaults.set(data, forKey: storageKey)
-        }
+        entryWriter.submit(entries)
         pendingEncounterSaves = 0
         lastSavedAt = Date()
     }

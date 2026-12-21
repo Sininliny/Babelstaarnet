@@ -299,7 +299,7 @@ public final class AppModel: ObservableObject {
 
     func applyLanguages() {
         guard languagePackages.valid, !languagePackages.busy else { return }
-        learnerProfileStore.flushPersistence(); languagePackages.saveSelection(); relaunch()
+        learnerProfileStore.flushPersistence(); wordBook.flushPersistence(); languagePackages.saveSelection(); relaunch()
     }
     func manageLanguagePackages(_ operation: String) async {
         guard !isInstallingEngines, !isInstallingContextualGlosses else { return }
@@ -424,6 +424,7 @@ public final class AppModel: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.learnerProfileStore.flushPersistence()
+                self?.wordBook.flushPersistence()
                 self?.news.stop()
                 self?.newsPopup.dismiss()
             }
