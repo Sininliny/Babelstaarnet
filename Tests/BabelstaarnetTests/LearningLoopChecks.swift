@@ -118,7 +118,10 @@ enum LearningLoopChecks {
         check(store.progress(for: "bil").effectiveKnowledgeLevel() <= 2, "Meeting a word does not raise it once a profile is attached.")
         store.recordKnown(for: "bil", at: now)
         check(store.isFamiliar("bil") && profile.history.last?.kind == .known, "Marking a word known records a Known event.")
-        check(store.reviewDue(forKey: "bil") != nil && store.reviewDue(forKey: "vej")! <= Date(), "Review dates come from the model.")
+        // An unseen word is due at the asked time, rounded to the shared
+        // 100 ns tick, which can land a fraction after the Date it came from.
+        let asked = Date()
+        check(store.reviewDue(forKey: "bil") != nil && store.reviewDue(forKey: "vej", at: asked)!.timeIntervalSince(asked) <= 1e-6, "Review dates come from the model.")
         store.reset()
         check(profile.model.words.isEmpty && store.progress(for: "æble").effectiveKnowledgeLevel() == 0, "Reset clears the model.")
 

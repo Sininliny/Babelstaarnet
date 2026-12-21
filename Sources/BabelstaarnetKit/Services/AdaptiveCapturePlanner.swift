@@ -50,6 +50,31 @@ enum AdaptiveCapturePlanner {
         return clamp(proposed, to: screenFrame)
     }
 
+    /// The previous crop, while the pointer stays well inside it; otherwise
+    /// the newly proposed one.
+    ///
+    /// A crop centred on the pointer moved with every scan, so its pixels and
+    /// their hash were new each time and every move to the next line paid for
+    /// a full Vision pass over text that had already been read. Holding the
+    /// crop still lets an unchanged page hit the recognition cache, as on
+    /// Windows. Any change in the pixels still misses it. A crop that has
+    /// become much smaller than the text now calls for is not kept.
+    static func stableFrame(
+        previous: CGRect?,
+        proposed: CGRect,
+        cursor: CGPoint,
+        on screenFrame: CGRect
+    ) -> CGRect {
+        guard let previous,
+              screenFrame.contains(previous),
+              previous.width >= proposed.width * 0.75,
+              previous.height >= proposed.height * 0.75,
+              previous.insetBy(dx: 80, dy: 40).contains(cursor) else {
+            return proposed
+        }
+        return previous
+    }
+
     static func sourceRect(
         for captureFrame: CGRect,
         on screenFrame: CGRect
