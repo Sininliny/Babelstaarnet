@@ -1,5 +1,6 @@
 using Babelstaarnet.Core;
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -140,7 +141,7 @@ internal sealed class ScreenReader
         {
             snapshot = PixelSnapshot.Capture(bitmap, origin); recoveryWindows.Clear();
             double ratio = Math.Min(preferredScale, SharedPolicy.bp_ocr_scale(0, language.Cjk ? 1 : 0, bitmap.Width, bitmap.Height, (int)OcrEngine.MaxImageDimension));
-            lines = await RecognizePassAsync(bitmap, origin, ratio, cancellationToken).ConfigureAwait(false);
+            lines = await RecognizePassAsync(bitmap, origin, ratio, cancellationToken, snapshot!.Bytes).ConfigureAwait(false);
         }
         var hit = focus is { } point ? ReadingPolicy.HitTest(lines, point) : null;
         bool small = hit is not null && hit.Word.Bounds.Height < (language.Cjk ? 18 : 13);
@@ -194,7 +195,9 @@ internal sealed class ScreenReader
         return original.Where(line => !selected.Any(next => Overlaps(line.Frame, next.Frame))).Concat(selected).OrderBy(line => line.Frame.Y).ThenBy(line => line.Frame.X).ToArray();
     }
     private static bool Overlaps(PixelRect a, PixelRect b) => a.X < b.Right && a.Right > b.X && a.Y < b.Bottom && a.Bottom > b.Y;
-    private async Task<IReadOnlyList<RecognizedLine>> RecognizePassAsync(Bitmap bitmap, PixelPoint origin, double ratio, CancellationToken cancellationToken)
+    /// <param name="sourcePixels">The bitmap's packed BGRA pixels when the
+    /// caller already holds them (the new snapshot); used if no resize is needed.</param>
+    private async Task<IReadOnlyList<RecognizedLine>> RecognizePassAsync(Bitmap bitmap, PixelPoint origin, double ratio, CancellationToken cancellationToken, byte[]? sourcePixels = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var resized = Math.Abs(ratio - 1) > .01 ? new Bitmap(Math.Max(1, (int)Math.Floor(bitmap.Width * ratio)), Math.Max(1, (int)Math.Floor(bitmap.Height * ratio)), PixelFormat.Format32bppArgb) : null;
@@ -206,7 +209,23 @@ internal sealed class ScreenReader
             graphics.DrawImage(bitmap, new Rectangle(Point.Empty, resized.Size));
         }
         var input = resized ?? bitmap; double scaleX = (double)bitmap.Width / input.Width, scaleY = (double)bitmap.Height / input.Height;
-        using var pixels = SoftwareBitmap.CreateCopyFromBuffer(PixelSnapshot.Capture(input, default).Bytes.AsBuffer(), BitmapPixelFormat.Bgra8, input.Width, input.Height, BitmapAlphaMode.Ignore);
+        // SoftwareBitmap copies the buffer, so the staging array is pooled
+        // instead of a new pixel-sized (up to ~33 MB at 4K) allocation per pass.
+        int length = checked(input.Width * input.Height * 4);
+        SoftwareBitmap pixels;
+        if (resized is null && sourcePixels?.Length == length)
+            pixels = SoftwareBitmap.CreateCopyFromBuffer(sourcePixels.AsBuffer(), BitmapPixelFormat.Bgra8, input.Width, input.Height, BitmapAlphaMode.Ignore);
+        else
+        {
+            byte[] staging = ArrayPool<byte>.Shared.Rent(length);
+            try
+            {
+                PixelSnapshot.CopyPixels(input, staging);
+                pixels = SoftwareBitmap.CreateCopyFromBuffer(staging.AsBuffer(0, length), BitmapPixelFormat.Bgra8, input.Width, input.Height, BitmapAlphaMode.Ignore);
+            }
+            finally { ArrayPool<byte>.Shared.Return(staging); }
+        }
+        using var owned = pixels;
         var result = await engine!.RecognizeAsync(pixels).AsTask(cancellationToken).ConfigureAwait(false); Recognitions++;
         cancellationToken.ThrowIfCancellationRequested();
         var lines = result.Lines.Select(line => new RecognizedLine(line.Text,
