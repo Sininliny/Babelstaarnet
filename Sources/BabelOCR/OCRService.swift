@@ -1,6 +1,7 @@
 import BabelCore
 import Foundation
 import NaturalLanguage
+import Synchronization
 import Vision
 
 enum OCRError: LocalizedError {
@@ -600,7 +601,7 @@ public actor OCRService {
     private nonisolated static func warmUpVision(
         recognitionLanguages: [String]
     ) async throws {
-        let worker = Task.detached(priority: .utility) {
+        try await onVisionQueue { _ in
             let width = 64
             let height = 32
             var pixels = [UInt8](repeating: 255, count: width * height)
@@ -628,10 +629,45 @@ public actor OCRService {
                 orientation: .up
             ).perform([request])
         }
-        await withTaskCancellationHandler {
-            await worker.value
+    }
+
+    /// Set when the scan that asked for a recognition is replaced.
+    private final class Cancellation: Sendable {
+        private let cancelled = Mutex(false)
+        func cancel() { cancelled.withLock { $0 = true } }
+        func check() throws {
+            if cancelled.withLock({ $0 }) { throw CancellationError() }
+        }
+    }
+
+    private static let visionQueue = DispatchQueue(
+        label: "dev.sinin.babelstaarnet.vision",
+        qos: .userInitiated
+    )
+
+    /// Runs blocking Vision work away from Swift concurrency's threads.
+    ///
+    /// `perform` blocks its thread, and Vision needs one of Swift's own
+    /// threads to finish. Run as tasks, the scans a moving pointer replaces
+    /// took every one of those threads while the warm-up held Vision's queue
+    /// waiting for one, and nothing was recognized again. Vision reads one
+    /// image at a time anyway, so requests wait here instead, and one whose
+    /// scan was replaced while waiting is dropped without being read.
+    private nonisolated static func onVisionQueue<Value: Sendable>(
+        _ work: @escaping @Sendable (Cancellation) throws -> Value
+    ) async throws -> Value {
+        let cancellation = Cancellation()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                visionQueue.async {
+                    continuation.resume(with: Result {
+                        try cancellation.check()
+                        return try work(cancellation)
+                    })
+                }
+            }
         } onCancel: {
-            worker.cancel()
+            cancellation.cancel()
         }
     }
 
@@ -735,8 +771,7 @@ public actor OCRService {
         recognitionLevel: VNRequestTextRecognitionLevel,
         language: SourceLanguage
     ) async throws -> VisionResult {
-        let worker = Task.detached(priority: .userInitiated) {
-            try Task.checkCancellation()
+        try await onVisionQueue { cancellation in
             let request = Self.textRequest(
                 recognitionLevel: recognitionLevel,
                 imageHeight: image.height,
@@ -745,7 +780,7 @@ public actor OCRService {
 
             let handler = VNImageRequestHandler(cgImage: image, orientation: .up)
             try handler.perform([request])
-            try Task.checkCancellation()
+            try cancellation.check()
 
             guard let observations = request.results else {
                 throw OCRError.requestFailed
@@ -787,11 +822,6 @@ public actor OCRService {
                 regions: regions,
                 confidenceByRegionID: confidenceByRegionID
             )
-        }
-        return try await withTaskCancellationHandler {
-            try await worker.value
-        } onCancel: {
-            worker.cancel()
         }
     }
 
