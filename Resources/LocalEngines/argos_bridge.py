@@ -9,6 +9,10 @@ import re
 import sys
 from pathlib import Path
 
+# This file runs from inside the signed Mac app. A __pycache__ written beside it
+# for the import below would break the app's code signature.
+sys.dont_write_bytecode = True
+
 # -I excludes cwd and even the script directory. Only add our bundled sibling
 # directory, never a caller-controlled working directory or PYTHONPATH.
 sys.path.insert(0, str(Path(__file__).resolve().parent))

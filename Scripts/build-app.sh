@@ -30,6 +30,10 @@ binary_path="$(
         --show-bin-path
 )/Babelstaarnet"
 
+# Assembled from nothing each time. Copying over the last bundle kept whatever
+# it held that this build does not, sealed it into the new signature, and left
+# the app showing the old bundle's date in Finder.
+rm -rf "$app_dir"
 mkdir -p "$binary_dir" "$resource_dir"
 cp "$binary_path" "$binary_dir/Babelstaarnet"
 cp "$project_dir/Resources/Info.plist" "$app_dir/Contents/Info.plist"

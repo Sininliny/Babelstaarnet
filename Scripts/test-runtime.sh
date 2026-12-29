@@ -43,6 +43,7 @@ swiftc \
     -O \
     -parse-as-library \
     -module-cache-path "$output_dir/module-cache" \
+    -I "$project_dir/Shared/BabelPolicy/include" \
     -I "$release_bin" \
     "${release_objects[@]}" \
     "$project_dir/Tests/RuntimeChecks/OCRServiceCheck.swift" \
@@ -60,6 +61,7 @@ debug_objects=("$debug_bin"/*.o(N))
 swiftc \
     -parse-as-library \
     -module-cache-path "$output_dir/module-cache" \
+    -I "$project_dir/Shared/BabelPolicy/include" \
     -I "$debug_bin" \
     "${debug_objects[@]}" \
     "$project_dir/Tests/RuntimeChecks/ArgosServiceCheck.swift" \
@@ -71,6 +73,7 @@ swiftc \
 swiftc \
     -parse-as-library \
     -module-cache-path "$output_dir/module-cache" \
+    -I "$project_dir/Shared/BabelPolicy/include" \
     -I "$debug_bin" \
     "${debug_objects[@]}" \
     "$project_dir/Tests/RuntimeChecks/ContextualGlossServiceCheck.swift" \
@@ -80,6 +83,7 @@ swiftc \
 swiftc \
     -parse-as-library \
     -module-cache-path "$output_dir/module-cache" \
+    -I "$project_dir/Shared/BabelPolicy/include" \
     -I "$debug_bin" \
     "${debug_objects[@]}" \
     "$project_dir/Tests/RuntimeChecks/ContextualGlossCoordinatorCheck.swift" \
