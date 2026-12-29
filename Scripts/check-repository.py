@@ -1,8 +1,10 @@
 """Fast, platform-independent repository contracts. No model or network needed."""
 import json
+import os
 import plistlib
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -28,4 +30,15 @@ assert fixtures["identities"] and fixtures["sentences"]
 subprocess.run([sys.executable, str(root / "Scripts/sync-windows-language.py"), "--check"], check=True)
 subprocess.run([sys.executable, str(root / "Tests/Shared/gloss-protocol-check.py")], check=True)
 subprocess.run([sys.executable, str(root / "Tests/Shared/language-support-check.py")], check=True)
+# The signed Mac app runs this bridge in place, so importing its sibling must
+# not write bytecode. The cache is sent to a known folder and any inherited
+# setting is dropped, so the answer is the script's own on every Python.
+with tempfile.TemporaryDirectory() as directory:
+    environment = {key: value for key, value in os.environ.items() if key != "PYTHONDONTWRITEBYTECODE"}
+    environment["PYTHONPYCACHEPREFIX"] = directory
+    # Ready or a missing engine: both are reported after the sibling import.
+    result = subprocess.run([sys.executable, str(root / "Resources/LocalEngines/argos_bridge.py"), "--check"],
+                            capture_output=True, env=environment, timeout=60)
+    assert result.returncode in (0, 10, 12), result.stderr.decode(errors="replace")
+    assert not list(Path(directory).rglob("language_support*.pyc")), "The bridge must not write bytecode into the app"
 print(f"Repository references, platform boundaries, version {version} and shared fixtures passed.")
